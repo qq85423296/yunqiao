@@ -42,6 +42,14 @@ jobs:
           name: build-log
           path: build.log
           retention-days: 3
+      - name: Publish failure diagnostics
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Yunqiao M1
+          body: |
+            Build diagnostics for v0.1.0. This log contains no administrator credentials.
+          files: build.log
       - name: Publish release and platform packages
         uses: softprops/action-gh-release@v2
         with:
