@@ -26,7 +26,11 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 API_ROOT="https://api.github.com/repos/${REPO}"
-curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: yunqiao-installer' \
+http_get() {
+    curl --http1.1 -fsSL --connect-timeout 15 --max-time 180 \
+        --retry 3 --retry-delay 2 --retry-all-errors "$@"
+}
+http_get -H 'Accept: application/vnd.github+json' -H 'User-Agent: yunqiao-installer' \
     "$API_ROOT/releases/tags/$VERSION" -o "$TMP/release.json"
 download_asset() {
     name=$1
@@ -44,12 +48,12 @@ PY
         printf 'Release asset not found: %s\n' "$name" >&2
         return 1
     fi
-    curl -fsSL -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
+    http_get -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
         "$API_ROOT/releases/assets/$asset_id" -o "$destination"
 }
 
 if [ -n "${YUNQIAO_PACKAGE_URL:-}" ]; then
-    curl -fsSL "$YUNQIAO_PACKAGE_URL" -o "$TMP/$PACKAGE"
+    http_get "$YUNQIAO_PACKAGE_URL" -o "$TMP/$PACKAGE"
 else
     download_asset "$PACKAGE" "$TMP/$PACKAGE"
 fi
