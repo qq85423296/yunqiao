@@ -21,7 +21,7 @@
 安装脚本自动识别 amd64/arm64，下载对应 GitHub Release，核对 SHA256 并执行 `start.sh`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/qq85423296/yunqiao/main/scripts/install-manager.sh | sudo bash
+curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash
 ```
 
 默认安装到 `/opt/yunqiao`。可覆盖：

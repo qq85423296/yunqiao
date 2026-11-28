@@ -1,8 +1,8 @@
 appname               = yunqiao-connector
-version               = 0.4.8
+version               = 0.4.9
 display_name          = 云桥连接端
 desc                  = 云桥轻量连接端，携带独立 Agent 与当前架构官方 frpc；不包含管理中心或 frps。
-changelog             = 帮助页提供 GitHub Release 一键安装命令，自动识别架构并校验 SHA256，支持一键复制。
+changelog             = 帮助页使用 GitHub API 一键安装命令，避免 raw 域名网络差异，支持一键复制与发行包校验。
 platform              = x86
 source                = thirdparty
 maintainer            = Yunqiao contributors

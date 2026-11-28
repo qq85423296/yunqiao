@@ -239,7 +239,7 @@ try {
   await check('连接端无通道编辑入口但允许本地解绑', `!document.querySelector('[data-action="new-tunnel"],[data-action="delete-tunnel"]') && document.querySelector('[data-action="unbind"]')`);
   await check('连接端不伪造公网已验证状态', `!document.body.innerText.includes('外部已验证')`);
   await click('#help-open');
-  await check('真实连接端帮助弹窗可用', `document.querySelector('#rebind-dialog').open && document.querySelector('#deploy-command').innerText.includes('raw.githubusercontent.com/qq85423296/yunqiao/main/scripts/install-manager.sh')`);
+  await check('真实连接端帮助弹窗可用', `document.querySelector('#rebind-dialog').open && document.querySelector('#deploy-command').innerText.includes('api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh')`);
   await click('#rebind-dialog [data-action="close-rebind"]');
   await shot('connector-production-390.png');
   await evaluate(`window.confirm = () => true`);

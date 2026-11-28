@@ -469,8 +469,8 @@ try {
   await waitFor(`!document.querySelector('#rebind-dialog').open && document.querySelector('.manager-panel').innerText.includes('${base}')`);
   await check('rebind 后重新 GET status 且秘密 DOM 清除', `!document.body.innerText.includes('test-rebind-secret') && document.querySelector('.manager-panel').innerText.includes('${base}')`);
   await click('#help-open');
-  await check('帮助弹窗只保留部署命令与连接端说明', `document.querySelector('#rebind-dialog').open && document.querySelector('#deploy-command').innerText.includes('raw.githubusercontent.com/qq85423296/yunqiao/main/scripts/install-manager.sh') && document.querySelector('#rebind-dialog').innerText.includes('连接端使用') && !document.querySelector('#rebind-dialog').innerText.includes('GitHub') && !document.querySelector('#rebind-dialog').innerText.includes('算法边界')`);
-  await check('帮助复制按钮包含完整 GitHub 安装命令', `document.querySelector('#rebind-dialog [data-action="copy"]').dataset.value === 'curl -fsSL https://raw.githubusercontent.com/qq85423296/yunqiao/main/scripts/install-manager.sh | sudo bash'`);
+  await check('帮助弹窗只保留部署命令与连接端说明', `document.querySelector('#rebind-dialog').open && document.querySelector('#deploy-command').innerText.includes('api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh') && document.querySelector('#rebind-dialog').innerText.includes('连接端使用') && !document.querySelector('#rebind-dialog').innerText.includes('GitHub') && !document.querySelector('#rebind-dialog').innerText.includes('算法边界')`);
+  await check('帮助复制按钮包含完整 GitHub 安装命令', `document.querySelector('#rebind-dialog [data-action="copy"]').dataset.value === 'curl -fsSL https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash'`);
   await shot('connector-help-1440.png');
   await click('#rebind-dialog [data-action="close-rebind"]');
   await click('#theme-toggle');

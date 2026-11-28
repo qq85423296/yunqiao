@@ -15,7 +15,6 @@ case "$(uname -m)" in
     *) printf 'Unsupported CPU architecture: %s\n' "$(uname -m)" >&2; exit 2 ;;
 esac
 PACKAGE="yunqiao-manager-linux-${ARCH}.tar.gz"
-PACKAGE_URL=${YUNQIAO_PACKAGE_URL:-https://github.com/${REPO}/releases/download/${VERSION}/${PACKAGE}}
 TARGET="$INSTALL_DIR/yunqiao-manager-linux-${ARCH}"
 TMP=$(mktemp -d /tmp/yunqiao-install.XXXXXX)
 cleanup() {
@@ -25,12 +24,39 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT INT TERM
-curl -fsSL "$PACKAGE_URL" -o "$TMP/$PACKAGE"
+
+API_ROOT="https://api.github.com/repos/${REPO}"
+curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: yunqiao-installer' \
+    "$API_ROOT/releases/tags/$VERSION" -o "$TMP/release.json"
+download_asset() {
+    name=$1
+    destination=$2
+    asset_id=$(python3 - "$TMP/release.json" "$name" <<'PY'
+import json,sys
+release=json.load(open(sys.argv[1],encoding='utf-8'))
+for asset in release.get('assets',[]):
+    if asset.get('name')==sys.argv[2]:
+        print(asset['id'])
+        break
+PY
+)
+    if [ -z "$asset_id" ]; then
+        printf 'Release asset not found: %s\n' "$name" >&2
+        return 1
+    fi
+    curl -fsSL -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
+        "$API_ROOT/releases/assets/$asset_id" -o "$destination"
+}
+
+if [ -n "${YUNQIAO_PACKAGE_URL:-}" ]; then
+    curl -fsSL "$YUNQIAO_PACKAGE_URL" -o "$TMP/$PACKAGE"
+else
+    download_asset "$PACKAGE" "$TMP/$PACKAGE"
+fi
 if [ -n "${YUNQIAO_PACKAGE_SHA256:-}" ]; then
     EXPECTED="$YUNQIAO_PACKAGE_SHA256"
 else
-    SUMS_URL=${YUNQIAO_SUMS_URL:-https://github.com/${REPO}/releases/download/${VERSION}/SHA256SUMS}
-    curl -fsSL "$SUMS_URL" -o "$TMP/SHA256SUMS"
+    download_asset "SHA256SUMS" "$TMP/SHA256SUMS"
     EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS")
 fi
 if [ -z "$EXPECTED" ]; then
