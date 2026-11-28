@@ -33,8 +33,15 @@ jobs:
           FRP_AMD64_ARCHIVE: /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz
           FRP_ARM64_ARCHIVE: /tmp/frp_0.72.0_linux_arm64.tar.gz
         run: |
-          scripts/build_release.sh
-          python3 tests/package_release.py
+          set -o pipefail
+          (scripts/build_release.sh && python3 tests/package_release.py) 2>&1 | tee build.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 3
       - name: Publish release and platform packages
         uses: softprops/action-gh-release@v2
         with:
