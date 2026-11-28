@@ -69,7 +69,7 @@ jobs:
             Install the manager:
 
             ```sh
-            curl -fsSL https://raw.githubusercontent.com/qq85423296/yunqiao/main/scripts/install-manager.sh | sudo bash
+            curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash
             ```
           files: |
             dist/yunqiao-manager-linux-amd64.tar.gz
