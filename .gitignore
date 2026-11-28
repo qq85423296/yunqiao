@@ -5,6 +5,7 @@
 admin-password.json
 setup-bootstrap
 quickstart-secrets.env
+!packaging/fnos-connector/app/config/connector.env
 rebind-backups/
 data/
 backups/
