@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+case "${1:-}" in
+    start|stop|restart|status)
+        exec "${TRIM_APPDEST}/scripts/start-stop-status" "$1"
+        ;;
+    *) printf 'usage: %s start|stop|restart|status\n' "$0" >&2; exit 2 ;;
+esac

@@ -1,0 +1,116 @@
+#!/bin/sh
+set -eu
+
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+: "${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+. "${TRIM_APPDEST}/scripts/lib/package-common.sh"
+
+BIN="${TRIM_APPDEST}/bin/yunqiao-connector"
+PID_FILE="${TRIM_PKGVAR}/connector.pid"
+LOG_FILE="${TRIM_PKGVAR}/connector.log"
+CONFIG_FILE="${TRIM_PKGVAR}/connector.env"
+
+read_pid() {
+    [ -r "${PID_FILE}" ] || return 1
+    IFS= read -r pid <"${PID_FILE}" || return 1
+    case "${pid}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+owned_process() {
+    read_pid || return 1
+    kill -0 "${pid}" 2>/dev/null || return 1
+    [ -r "/proc/${pid}/cmdline" ] || return 1
+    executable=$(readlink "/proc/${pid}/exe" 2>/dev/null || true)
+    case "${executable}" in
+        "${BIN}"|"${BIN} (deleted)") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+start_connector() {
+    yunqiao_initialize_data
+    if owned_process; then
+        printf 'Cloudbridge connector is already running (pid %s).\n' "${pid}"
+        return 0
+    fi
+    if [ -e "${PID_FILE}" ]; then
+        if read_pid && kill -0 "${pid}" 2>/dev/null; then
+            printf 'Refusing to replace a PID file owned by another live process.\n' >&2
+            return 1
+        fi
+        rm -f -- "${PID_FILE}"
+    fi
+    [ -x "${BIN}" ] || { printf 'Connector binary is missing: %s\n' "${BIN}" >&2; return 1; }
+    set -a
+    . "${CONFIG_FILE}"
+    set +a
+    : "${YUNQIAO_CONNECTOR_ADDR:?Set YUNQIAO_CONNECTOR_ADDR in the private connector.env; no development default exists}"
+
+    set -- "${BIN}" -addr "${YUNQIAO_CONNECTOR_ADDR}" -data-dir "${TRIM_PKGVAR}/data" -platform fnos \
+        -frpc-binary "${TRIM_APPDEST}/bin/frpc" -gateway-socket "${TRIM_APPDEST}/app.sock"
+    [ -z "${YUNQIAO_MANAGER_URL:-}" ] || set -- "$@" -manager-url "${YUNQIAO_MANAGER_URL}"
+    [ -z "${YUNQIAO_ENROLLMENT_ID:-}" ] || set -- "$@" -enrollment-id "${YUNQIAO_ENROLLMENT_ID}"
+    [ -z "${YUNQIAO_ATTEMPT_ID:-}" ] || set -- "$@" -attempt-id "${YUNQIAO_ATTEMPT_ID}"
+    [ -z "${YUNQIAO_DEVICE_NAME:-}" ] || set -- "$@" -name "${YUNQIAO_DEVICE_NAME}"
+    # The enrollment secret is inherited from the 0600 config, never an argument.
+    touch "${LOG_FILE}"
+    chmod 0600 "${LOG_FILE}"
+    nohup "$@" >>"${LOG_FILE}" 2>&1 &
+    printf '%s\n' "$!" >"${PID_FILE}"
+    chmod 0600 "${PID_FILE}"
+    sleep 1
+    if ! owned_process; then
+        printf 'Connector did not stay running; inspect %s. No health is assumed.\n' "${LOG_FILE}" >&2
+        return 1
+    fi
+}
+
+stop_connector() {
+    yunqiao_backup_config stop
+    if [ ! -e "${PID_FILE}" ]; then
+        return 0
+    fi
+    if ! read_pid; then
+        printf 'Refusing to use an invalid connector PID file; remove it after manual review.\n' >&2
+        return 1
+    fi
+    if ! kill -0 "${pid}" 2>/dev/null; then
+        rm -f -- "${PID_FILE}"
+        return 0
+    fi
+    if ! owned_process; then
+        printf 'Refusing to signal a process not owned by this connector package.\n' >&2
+        return 1
+    fi
+    kill -TERM "${pid}"
+    count=0
+    while kill -0 "${pid}" 2>/dev/null && [ "${count}" -lt 10 ]; do
+        sleep 1
+        count=$((count + 1))
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+        if ! owned_process; then
+            printf 'Process identity changed during stop; not forcing termination.\n' >&2
+            return 1
+        fi
+        kill -KILL "${pid}"
+    fi
+    rm -f -- "${PID_FILE}"
+}
+
+case "${1:-}" in
+    start) start_connector ;;
+    stop) stop_connector ;;
+    restart) stop_connector; start_connector ;;
+    status)
+        if owned_process; then
+            printf 'running pid=%s\n' "${pid}"
+            exit 0
+        fi
+        exit 3
+        ;;
+    *) printf 'usage: %s start|stop|restart|status\n' "$0" >&2; exit 2 ;;
+esac

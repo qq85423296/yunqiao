@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+# Installation never starts a listener. Configuration is required first.
+exit 0

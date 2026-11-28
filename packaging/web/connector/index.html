@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>云桥连接端 · 分发占位页</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #07111f; color: #e8f0fb; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+    main { max-width: 44rem; margin: 2rem; padding: 2.5rem; border: 1px solid #29445d; border-radius: 1.25rem; background: #0d1c2c; }
+    h1 { margin-top: 0; font-size: 2rem; } p, li { color: #b5c7d9; line-height: 1.7; }
+    strong { color: #8bd8ca; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>云桥连接端</h1>
+    <p><strong>这是轻量连接端的静态占位页，不是管理后台。</strong></p>
+    <p>此包只包含连接端 Go 二进制和对应架构的官方 frpc，不含 frps、管理数据库或管理中心程序。</p>
+    <ul>
+      <li>监听地址来自人工审核的配置，没有开发端口回退。</li>
+      <li>现有配置、数据与凭据不会因安装或停止钩子而被删除。</li>
+      <li>本页不模拟绑定、隧道或公网健康状态。</li>
+    </ul>
+  </main>
+</body>
+</html>

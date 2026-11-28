@@ -1,0 +1,27 @@
+# Runtime secrets and state
+*.env
+*.db
+*.db-*
+admin-password.json
+setup-bootstrap
+quickstart-secrets.env
+rebind-backups/
+data/
+backups/
+
+# Build and test outputs
+dist/
+*.fpk
+*.tar.gz
+*.log
+.impeccable/
+coverage.out
+
+# Research/prototype and local tooling
+prototype/
+node_modules/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/

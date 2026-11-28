@@ -1,0 +1,17 @@
+Yunqiao / 云桥
+Copyright 2026 Yunqiao contributors
+
+Yunqiao is a self-hosted remote-access control plane for Linux and fnOS.
+It includes manager and connector programs, HTTP tunnel configuration,
+SQLite-backed state, local backups, a read-only connector projection, and
+first-run password setup.
+
+The distribution may contain an unmodified official frp v0.72.0 executable.
+frp is licensed under Apache License 2.0; its upstream license is preserved
+as LICENSE.frp. FRP_ARCHIVE_SHA256 records the exact official upstream
+archive used for the included executable. Yunqiao is not endorsed by frp
+upstream and does not fork or modify frp.
+
+Cloud-drive algorithms and credentials are not part of this public repository.
+The default backup implementation is local SQLite online backup with SHA256
+verification and restore checks.

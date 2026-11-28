@@ -1,0 +1,32 @@
+[Unit]
+Description=Yunqiao manager (requires reviewed production configuration)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yunqiao-manager
+Group=yunqiao-manager
+EnvironmentFile=/etc/yunqiao-manager/manager.env
+ExecStart=/opt/yunqiao-manager/scripts/run.sh
+WorkingDirectory=/opt/yunqiao-manager
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/yunqiao-manager
+
+[Install]
+WantedBy=multi-user.target

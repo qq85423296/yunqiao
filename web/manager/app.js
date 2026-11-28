@@ -1,0 +1,1141 @@
+(() => {
+  "use strict";
+
+  const TOKEN_KEY = "yunqiao.manager.admin-token";
+  const THEME_KEY = "yunqiao-theme";
+  const main = document.querySelector("#main-content");
+  const authScreen = document.querySelector("#auth-screen");
+  const appShell = document.querySelector("#app-shell");
+  const dialog = document.querySelector("#task-dialog");
+  const dialogContent = document.querySelector("#dialog-content");
+  const sidebar = document.querySelector("#sidebar");
+  const workspace = document.querySelector("#workspace");
+  const mobileMenu = document.querySelector("#mobile-menu");
+  const mobileMedia = window.matchMedia("(max-width: 800px)");
+  const routeNames = { dashboard: "概览", devices: "设备管理", tunnels: "访问通道", settings: "设置" };
+  const allowedRoutes = Object.keys(routeNames);
+
+  const state = {
+    token: null,
+    baseURL: window.location.origin,
+    health: null,
+    healthError: null,
+    healthLoading: false,
+    authLoading: false,
+    setupRequired: null,
+    route: allowedRoutes.includes(location.hash.slice(1)) ? location.hash.slice(1) : "dashboard",
+    devices: [],
+    tunnels: [],
+    audit: [],
+    resources: {
+      devices: { loaded: false, loading: false, error: null },
+      tunnels: { loaded: false, loading: false, error: null },
+      audit: { loaded: false, loading: false, error: null },
+    },
+    tunnelQuery: "",
+    showTunnelForm: false,
+    editingTunnelId: null,
+    tunnelSubmitting: false,
+    tunnelDraft: { device_id: "", name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" },
+    tunnelFieldErrors: {},
+    tunnelFormError: null,
+    notice: null,
+    selectedTunnelId: null,
+    expandedStages: new Set([1]),
+    dialog: null,
+    dialogReturnFocus: null,
+    dialogAbort: null,
+    navOpen: false,
+  };
+
+  class ApiError extends Error {
+    constructor(message, { status = 0, code = "network_error", cause = null } = {}) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.code = code;
+      this.cause = cause;
+    }
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
+  }
+
+  function icon(name) {
+    return `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+
+  function get(object, ...keys) {
+    if (!object || typeof object !== "object") return undefined;
+    for (const key of keys) {
+      if (object[key] !== undefined && object[key] !== null) return object[key];
+    }
+    return undefined;
+  }
+
+  function asList(value, keys) {
+    if (Array.isArray(value)) return value;
+    for (const key of keys) if (Array.isArray(value?.[key])) return value[key];
+    return [];
+  }
+
+  function deviceId(device) { return String(get(device, "device_id", "deviceId", "id") || ""); }
+  function tunnelId(tunnel) { return String(get(tunnel, "channel_id", "channelId", "tunnel_id", "tunnelId", "id") || ""); }
+  function relayFor(device) { return get(device, "relay_instance", "relayInstance", "instance") || {}; }
+  function deviceFor(tunnel) {
+    const id = String(get(tunnel, "device_id", "deviceId") || "");
+    return state.devices.find((device) => deviceId(device) === id) || null;
+  }
+  function currentTunnel() {
+    return state.tunnels.find((tunnel) => tunnelId(tunnel) === state.selectedTunnelId) || state.tunnels[0] || null;
+  }
+  function valueOrMissing(value) { return value === undefined || value === null || value === "" ? "未提供" : String(value); }
+  function boolValue(value) { return value === true || value === "true" || value === 1; }
+
+  function formatDate(value) {
+    if (!value) return "未提供";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" }).format(date);
+  }
+
+  function sameOriginBase(value) {
+    const parsed = new URL(value || window.location.origin, window.location.href);
+    if (parsed.origin !== window.location.origin) throw new ApiError("API 地址必须与当前页面同源。未发送任何凭据。", { code: "cross_origin_blocked" });
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) throw new ApiError("API 地址不能包含凭据、查询参数或片段。", { code: "invalid_base_url" });
+    return parsed.href.replace(/\/$/, "");
+  }
+
+  async function apiRequest(path, { method = "GET", body, token, auth = true, signal, timeout = 20000 } = {}) {
+    const headers = { Accept: "application/json" };
+    const presentedToken = token !== undefined ? token : state.token;
+    if (auth && presentedToken) headers.Authorization = `Bearer ${presentedToken}`;
+    const options = { method, headers, credentials: "same-origin", cache: "no-store" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(new DOMException("请求超时", "TimeoutError")), timeout);
+    const abort = () => controller.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    }
+    options.signal = controller.signal;
+    let response;
+    try {
+      response = await fetch(`${state.baseURL}${path}`, options);
+    } catch (error) {
+      if (signal?.aborted) throw new ApiError("操作已取消。", { code: "aborted", cause: error });
+      if (controller.signal.aborted) throw new ApiError("API 请求超时。请确认服务仍在运行后重试。", { code: "timeout", cause: error });
+      throw new ApiError("无法连接 API。请确认服务地址、监听状态和同源部署后重试。", { code: "network_error", cause: error });
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+    const text = await response.text();
+    let data = null;
+    if (text.trim()) {
+      try { data = JSON.parse(text); }
+      catch (error) {
+        throw new ApiError(`API 返回了非 JSON 响应（HTTP ${response.status}）。请检查是否命中了正确的后端接口。`, { status: response.status, code: "invalid_json_response", cause: error });
+      }
+    }
+    if (!response.ok) {
+      const structured = data?.error;
+      const message = structured && typeof structured.message === "string" ? structured.message : `HTTP ${response.status} ${response.statusText || "请求失败"}`;
+      const code = structured && typeof structured.code === "string" ? structured.code : "http_error";
+      throw new ApiError(message, { status: response.status, code });
+    }
+    return data;
+  }
+
+  function errorDetails(error) {
+    if (error instanceof ApiError) return { title: `请求失败${error.status ? ` · HTTP ${error.status}` : ""}`, code: error.code, message: error.message };
+    return { title: "操作未完成", code: "client_error", message: "浏览器未能完成请求，请重试。" };
+  }
+
+  function errorBanner(error, retryAction = "refresh") {
+    const detail = errorDetails(error);
+    return `<div class="alert-banner alert-error" role="alert">${icon("error")}<div class="alert-body"><strong>${escapeHtml(detail.title)}</strong><p><span class="error-code">${escapeHtml(detail.code)}</span> · ${escapeHtml(detail.message)}</p></div>${retryAction ? `<button class="button button-small" data-action="${retryAction}">${icon("refresh")}重试</button>` : ""}</div>`;
+  }
+
+  function formError(error) {
+    const detail = errorDetails(error);
+    return `<strong>${escapeHtml(detail.title)}</strong><p><span class="error-code">${escapeHtml(detail.code)}</span> · ${escapeHtml(detail.message)}</p>`;
+  }
+
+  function showToast(title, message = "", tone = "success") {
+    const toast = document.createElement("div");
+    toast.className = `toast ${tone}`;
+    toast.innerHTML = `${icon(tone === "error" ? "error" : "check")}<div><strong>${escapeHtml(title)}</strong>${message ? `<p>${escapeHtml(message)}</p>` : ""}</div>`;
+    document.querySelector("#toast-region").append(toast);
+    window.setTimeout(() => toast.remove(), 4200);
+  }
+
+  function legacyCopy(value) {
+    const previous = document.activeElement;
+    const textarea = document.createElement("textarea");
+    textarea.value = value;
+    textarea.readOnly = true;
+    textarea.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:.01";
+    try {
+      const host = document.querySelector("dialog[open]") || document.body;
+      host.append(textarea);
+      textarea.focus();
+      textarea.select();
+      textarea.setSelectionRange(0, value.length);
+      return document.execCommand("copy");
+    } catch (_) {
+      return false;
+    } finally {
+      textarea.remove();
+      if (previous?.isConnected) previous.focus();
+    }
+  }
+
+  async function copyText(value, label) {
+    if (!value) return;
+    let copied = false;
+    let legacyAttempted = false;
+    if (!window.isSecureContext) {
+      copied = legacyCopy(value);
+      legacyAttempted = true;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(value); copied = true; } catch (_) { /* HTTP/WebView 可能拒绝 */ }
+    }
+    if (!copied && !legacyAttempted) copied = legacyCopy(value);
+    if (copied) showToast(`已复制${label || "内容"}`, "未在提示中复述秘密内容。" );
+    else showToast("复制失败", "请选中文本后使用系统复制命令。", "error");
+  }
+
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const toggle = document.querySelector("#theme-toggle");
+    toggle.setAttribute("aria-label", theme === "dark" ? "切换浅色模式" : "切换深色模式");
+    toggle.querySelector("use").setAttribute("href", theme === "dark" ? "#i-sun" : "#i-moon");
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#111a18" : "#18354a";
+  }
+
+  function initTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem(THEME_KEY); } catch (_) { /* 偏好不可持久化时仍可使用 */ }
+    setTheme(saved === "dark" || saved === "light" ? saved : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  }
+
+  function toggleTheme() {
+    const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    setTheme(theme);
+    try { localStorage.setItem(THEME_KEY, theme); } catch (_) { /* 只影响主题偏好 */ }
+  }
+
+  function setEnvironmentLabels() {
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) || window.location.hostname === "::1";
+    const text = local ? "本地开发 · 未验证" : "运行环境 · 未外部验证";
+    document.querySelector("#environment-label").textContent = text;
+    document.querySelector("#sidebar-environment").textContent = text;
+  }
+
+  function healthSummary() {
+    if (state.healthLoading) return { tone: "", text: "正在读取 health" };
+    if (state.healthError) return { tone: "error", text: "health 读取失败 · 未验证" };
+    if (!state.health) return { tone: "warning", text: "health 未读取 · 未验证" };
+    const engine = get(state.health, "engineState", "engine_state") || "引擎未上报";
+    return { tone: "warning", text: `API 已响应 · ${engine} · 未外部验证` };
+  }
+
+  function renderHealth() {
+    const summary = healthSummary();
+    document.querySelector("#health-label").innerHTML = `<span class="status-dot ${summary.tone}"></span>${escapeHtml(summary.text)}`;
+    const target = document.querySelector("#auth-health");
+    if (state.healthLoading) target.innerHTML = '<span class="skeleton-line skeleton"></span><span class="skeleton-line short skeleton"></span>';
+    else if (state.healthError) target.innerHTML = `<strong>健康接口暂不可达</strong><p>${escapeHtml(errorDetails(state.healthError).message)}</p>`;
+    else if (state.health) {
+      const role = valueOrMissing(get(state.health, "role"));
+      const engine = valueOrMissing(get(state.health, "engineState", "engine_state"));
+      target.innerHTML = `<strong>GET /api/health 已响应</strong><p>角色 ${escapeHtml(role)} · 引擎 ${escapeHtml(engine)}。此响应不证明任何公网通道可用。</p>`;
+    } else target.innerHTML = "<strong>尚未读取健康状态</strong><p>登录后仍会分别校验管理员权限。</p>";
+  }
+
+  async function loadHealth() {
+    if (state.healthLoading) return;
+    state.healthLoading = true;
+    state.healthError = null;
+    renderHealth();
+    try { state.health = await apiRequest("/api/health", { auth: false }); }
+    catch (error) { state.healthError = error; state.health = null; }
+    finally { state.healthLoading = false; renderHealth(); }
+  }
+
+  function setAuthLoading(loading) {
+    state.authLoading = loading;
+    const button = document.querySelector("#login-submit");
+    if (!button) return;
+    button.disabled = loading;
+    button.classList.toggle("button-loading", loading);
+    button.querySelector("span").textContent = loading ? "正在处理" : (state.setupRequired ? "完成安装并登录" : "登录");
+  }
+
+  function showLogin(error = null) {
+    appShell.hidden = true;
+    authScreen.hidden = false;
+    closeMobileNav(false);
+    const setup = state.setupRequired === true;
+    let form = "";
+    if (state.setupRequired === null) {
+      form = `<p class="auth-description">正在检查安装状态…</p>`;
+    } else if (setup) {
+      form = `<h2>首次安装</h2><p class="auth-description">设置管理员密码，完成云桥初始化。</p><form id="login-form" novalidate><div class="field"><label for="setup-password">管理员密码</label><input id="setup-password" type="password" autocomplete="new-password" required></div><div class="field"><label for="setup-password-confirm">确认密码</label><input id="setup-password-confirm" type="password" autocomplete="new-password" required></div><div class="field"><label for="setup-public-url">管理中心访问地址</label><input id="setup-public-url" type="url" required value="${escapeHtml(location.origin)}" spellcheck="false"><p class="field-help">用于生成设备接入材料，例如 http://203.0.113.10:37000</p></div><div id="login-error" class="form-message" role="alert" ${error ? "" : "hidden"}>${error ? formError(error) : ""}</div><button class="button button-primary button-large auth-submit" id="login-submit" type="submit">${icon("key")}<span>完成安装并登录</span></button></form>`;
+    } else {
+      form = `<h2>登录管理中心</h2><form id="login-form" novalidate><div class="field"><label for="admin-password">管理员密码</label><input id="admin-password" type="password" autocomplete="current-password" required></div><div id="login-error" class="form-message" role="alert" ${error ? "" : "hidden"}>${error ? formError(error) : ""}</div><button class="button button-primary button-large auth-submit" id="login-submit" type="submit">${icon("key")}<span>登录</span></button></form>`;
+    }
+    authScreen.innerHTML = `<div class="auth-layout"><div class="auth-intro"><div class="auth-brand"><span class="brand-mark">${icon("route")}</span><span><strong>云桥</strong><small>管理中心</small></span></div><h1 id="auth-title">远程访问，简单管理。</h1></div><div class="auth-panel"><div class="environment-line"><span class="status-dot warning"></span><span id="environment-label">运行环境 · 未外部验证</span></div>${form}<div class="auth-health" id="auth-health" role="status"></div></div></div>`;
+    setEnvironmentLabels();
+    setAuthLoading(false);
+    renderHealth();
+    document.querySelector(setup ? "#setup-password" : "#admin-password")?.focus();
+  }
+
+  function clearToken() {
+    state.token = null;
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch (_) { /* 存储不可用 */ }
+  }
+
+  async function establishSession(token, restored = false) {
+    if (!token) {
+      const error = new ApiError("请输入管理员密码。", { code: "password_required" });
+      showLogin(error);
+      return;
+    }
+    setAuthLoading(true);
+    document.querySelector("#login-error").hidden = true;
+    try {
+      const devicesResponse = await apiRequest("/api/v1/devices", { token, auth: true });
+      state.token = token;
+      try { sessionStorage.setItem(TOKEN_KEY, token); } catch (_) { /* 当前内存会话仍可使用 */ }
+      state.devices = asList(devicesResponse, ["devices", "items"]);
+      state.resources.devices = { loaded: true, loading: false, error: null };
+      authScreen.hidden = true;
+      appShell.hidden = false;
+      state.setupRequired = false;
+      document.querySelector("#admin-password")?.remove();
+      document.querySelector("#setup-password")?.remove();
+      document.querySelector("#setup-password-confirm")?.remove();
+      syncMobileNav();
+      render();
+      await Promise.all([loadHealth(), loadResource("tunnels"), loadResource("audit")]);
+    } catch (error) {
+      clearToken();
+      showLogin(error);
+      if (restored) document.querySelector("#admin-password")?.remove();
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function loadResource(name) {
+    const paths = { devices: "/api/v1/devices", tunnels: "/api/v1/tunnels", audit: "/api/v1/audit" };
+    const keys = { devices: ["devices", "items"], tunnels: ["tunnels", "items"], audit: ["audit", "events", "items"] };
+    const resource = state.resources[name];
+    if (!resource || resource.loading || !state.token) return;
+    resource.loading = true;
+    resource.error = null;
+    render();
+    try {
+      const response = await apiRequest(paths[name]);
+      state[name] = asList(response, keys[name]);
+      resource.loaded = true;
+      if (name === "tunnels" && state.selectedTunnelId && !state.tunnels.some((tunnel) => tunnelId(tunnel) === state.selectedTunnelId)) state.selectedTunnelId = null;
+    } catch (error) {
+      resource.error = error;
+      resource.loaded = false;
+    } finally {
+      resource.loading = false;
+      render();
+    }
+  }
+
+  function refreshAll() {
+    if (!state.token) return;
+    loadHealth();
+    Promise.all(["devices", "tunnels", "audit"].map(loadResource));
+  }
+
+  function pageHeading(title, description, actions = "") {
+    return `<div class="page-heading"><div><h1>${escapeHtml(title)}</h1>${description ? `<p>${escapeHtml(description)}</p>` : ""}</div>${actions ? `<div class="heading-actions">${actions}</div>` : ""}</div>`;
+  }
+
+  function loadingBlock(label = "正在读取 API 数据") {
+    return `<div class="loading-block" role="status"><span>${escapeHtml(label)}</span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line short"></span></div>`;
+  }
+
+  function emptyState(iconName, title, copy, action = "") {
+    return `<div class="empty-state"><span class="empty-icon">${icon(iconName)}</span><h3>${escapeHtml(title)}</h3><p>${escapeHtml(copy)}</p>${action}</div>`;
+  }
+
+  function statusPill(tone, label, iconName = "clock") {
+    return `<span class="status-pill ${tone}">${icon(iconName)}${escapeHtml(label)}</span>`;
+  }
+
+  function managementStatus(device) {
+    if (["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase()) || boolValue(get(device, "revoked"))) return statusPill("neutral", "已撤销", "stop");
+    const raw = String(get(device, "management_status", "managementStatus", "status") || "").toLowerCase();
+    if (["online", "connected", "active"].includes(raw)) return statusPill("success", "管理在线", "check");
+    if (["offline", "disconnected", "error", "failed"].includes(raw)) return statusPill("error", "管理离线", "error");
+    return statusPill("neutral", "状态未上报", "clock");
+  }
+
+  function publicEntryParts(value) {
+    const raw = String(value || "").trim();
+    if (raw.startsWith("[")) {
+      const end = raw.indexOf("]");
+      if (end > 0) {
+        const suffix = raw.slice(end + 1);
+        const portText = suffix.startsWith(":") ? suffix.slice(1) : "";
+        return { host: raw.slice(1, end), port: Number(portText) || 0, portText, explicitColon: suffix === ":" || portText !== "" };
+      }
+    }
+    const parts = raw.split(":");
+    if (parts.length === 2) return { host: parts[0], port: Number(parts[1]) || 0, portText: parts[1], explicitColon: true };
+    return { host: raw, port: 0, portText: "", explicitColon: false };
+  }
+
+  function publicUrlFor(tunnel) {
+    const device = deviceFor(tunnel);
+    const relay = relayFor(device);
+    const relayPort = get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort");
+    const domain = get(tunnel, "custom_domain", "customDomain", "domain");
+    let candidate = "";
+    if (domain) {
+      const entry = publicEntryParts(domain);
+      const port = entry.port || relayPort;
+      if (entry.host && port) {
+        const host = entry.host.includes(":") ? `[${entry.host}]` : entry.host;
+        candidate = `http://${host}:${port}`;
+      }
+    } else candidate = String(get(tunnel, "public_url", "publicUrl") || "");
+    if (!candidate) return "";
+    try {
+      const parsed = new URL(candidate);
+      return ["http:", "https:"].includes(parsed.protocol) ? parsed.href : "";
+    } catch (_) { return ""; }
+  }
+
+  function tunnelStatus(tunnel) {
+    const probe = get(tunnel, "external_probe", "externalProbe");
+    const verified = get(tunnel, "external_verified", "externalVerified", "reachable");
+    if (boolValue(get(tunnel, "revoked")) || get(tunnel, "enabled") === false) return statusPill("neutral", "已停用", "stop");
+    if (verified === false || get(probe, "reachable") === false || ["failed", "error", "unreachable"].includes(String(get(probe, "status") || "").toLowerCase())) return statusPill("error", "外部不可达", "error");
+    if (boolValue(verified) || get(probe, "reachable") === true) return statusPill("success", "外部已验证", "check");
+    return statusPill("neutral", "未外部验证", "clock");
+  }
+
+  function renderPublicAddress(tunnel) {
+    const url = publicUrlFor(tunnel);
+    if (!url) return `<span class="cell-stack"><strong>公网 URL 待配置数据</strong><small>需要规范化域名和实例 vhost_http_port</small></span>`;
+    return `<div class="cell-stack"><a class="public-address" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(url)}</a><small>${publicEntryParts(get(tunnel, "custom_domain", "customDomain")).port ? "自定义公网入口 · 请确认已映射到实例端口" : "实例 HTTP 入口"} · 未执行外部探测时不可视为可用</small></div>`;
+  }
+
+  function journeyFor(tunnel) {
+    const device = deviceFor(tunnel);
+    const relay = relayFor(device);
+    const management = String(get(device, "management_status", "managementStatus", "status") || "").toLowerCase();
+    const engine = String(get(relay, "engine_state", "engineState") || "").toLowerCase();
+    const registration = String(get(tunnel, "registration_status", "registrationStatus") || "").toLowerCase();
+    const localStatus = String(get(tunnel, "local_service_status", "localServiceStatus") || "").toLowerCase();
+    const probe = get(tunnel, "external_probe", "externalProbe");
+    const externalStatus = String(get(probe, "status") || "").toLowerCase();
+    const tone = (value, successValues = ["ok", "pass", "passed", "running", "online", "connected", "verified", "reachable"]) => {
+      if (successValues.includes(value)) return "complete";
+      if (["error", "failed", "failure", "unreachable", "timeout", "offline"].includes(value)) return "error";
+      if (["warning", "degraded", "pending", "syncing"].includes(value)) return "warning";
+      return "pending";
+    };
+    const externalVerified = boolValue(get(tunnel, "external_verified", "externalVerified")) || get(probe, "reachable") === true;
+    return [
+      { name: "本地服务", detail: `${valueOrMissing(get(tunnel, "local_ip", "localIP"))}:${valueOrMissing(get(tunnel, "local_port", "localPort"))}`, icon: "device", tone: tone(localStatus), label: localStatus || "未验证" },
+      { name: "本地连接器", detail: valueOrMissing(get(device, "name")), icon: "route", tone: tone(management), label: management || "状态未上报" },
+      { name: "专属实例", detail: valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")), icon: "server", tone: tone(engine), label: engine || "引擎未上报" },
+      { name: "通道注册", detail: "HTTP", icon: "tunnels", tone: tone(registration), label: registration || "注册未上报" },
+      { name: "公网入口", detail: publicUrlFor(tunnel) || "地址未完整", icon: "external", tone: externalVerified ? "complete" : (get(probe, "reachable") === false || ["failed", "error", "unreachable", "timeout"].includes(externalStatus) ? "error" : "pending"), label: externalVerified ? "外部已验证" : (externalStatus || "未外部验证") },
+    ];
+  }
+
+  function renderJourney(tunnel) {
+    const nodes = journeyFor(tunnel);
+    return `<div class="journey-track" aria-label="访问通道五段行程">${nodes.map((node) => `<div class="journey-node ${node.tone}"><span class="node-icon">${icon(node.tone === "error" ? "error" : (node.tone === "pending" ? "clock" : node.icon))}</span><span class="node-name">${escapeHtml(node.name)}</span><span class="node-detail" title="${escapeHtml(node.detail)} · ${escapeHtml(node.label)}">${escapeHtml(node.detail)}</span></div>`).join("")}</div>`;
+  }
+
+  function renderJourneyPanel(tunnel) {
+    const device = deviceFor(tunnel);
+    return `<section class="panel journey-panel"><div class="panel-header"><div class="journey-title"><div><h2>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</h2><p>${escapeHtml(valueOrMissing(get(device, "name")))} · HTTP 访问通道</p></div>${tunnelStatus(tunnel)}</div><button class="text-button" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(tunnel))}">状态监测${icon("arrow")}</button></div>${renderJourney(tunnel)}<div class="journey-evidence"><p><strong>状态边界：</strong>节点仅在 API 提供对应证据时显示通过；公网入口必须由外部探测单独验证。</p>${publicUrlFor(tunnel) ? `<button class="text-button" data-action="copy" data-value="${escapeHtml(publicUrlFor(tunnel))}" data-label="公网地址">${icon("copy")}复制公网地址</button>` : ""}</div></section>`;
+  }
+
+  function renderAudit(limit = 6) {
+    const resource = state.resources.audit;
+    if (resource.loading) return loadingBlock("正在读取操作审计");
+    if (resource.error) return errorBanner(resource.error, "refresh-audit");
+    if (!state.audit.length) return emptyState("clock", "暂无审计记录", "后端当前没有返回操作事件。这里不会填入演示事件。" );
+    return `<ul class="event-list">${state.audit.slice(0, limit).map((event) => {
+      const action = valueOrMissing(get(event, "action", "event", "type"));
+      const actor = valueOrMissing(get(event, "actor", "actor_id", "subject"));
+      const detail = valueOrMissing(get(event, "message", "detail", "target"));
+      const time = get(event, "created_at", "createdAt", "timestamp", "time");
+      const failed = ["failed", "error"].includes(String(get(event, "status", "result") || "").toLowerCase());
+      return `<li class="event-item"><span class="status-dot ${failed ? "error" : ""}"></span><div><strong>${escapeHtml(action)}</strong><p>${escapeHtml(actor)} · ${escapeHtml(detail)}</p><time>${escapeHtml(formatDate(time))}</time></div></li>`;
+    }).join("")}</ul>`;
+  }
+
+  function renderDashboard() {
+    const tunnel = currentTunnel();
+    const tunnelsResource = state.resources.tunnels;
+    let primary;
+    if (tunnelsResource.loading) primary = `<section class="panel">${loadingBlock("正在读取访问通道")}</section>`;
+    else if (tunnelsResource.error) primary = errorBanner(tunnelsResource.error, "refresh-tunnels");
+    else if (!tunnel) primary = `<section class="panel">${emptyState("route", "从第一条访问通道开始", "先在设备管理中绑定连接设备，再创建 HTTP 通道。当前没有可展示的 API 通道数据。", `<button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建访问通道</button>`)}</section>`;
+    else primary = renderJourneyPanel(tunnel);
+    const synced = state.devices.filter((device) => Number(get(device, "desired_revision", "desiredRevision") || 0) === Number(get(device, "observed_revision", "observedRevision") || 0)).length;
+    const verified = state.tunnels.filter((tunnel) => boolValue(get(tunnel, "external_verified", "externalVerified")) || get(get(tunnel, "external_probe", "externalProbe"), "reachable") === true).length;
+    return `<section>${pageHeading("远程访问，一眼看懂", "以真实 API 数据呈现本地服务、连接端、专属实例、通道注册与公网入口。缺失证据不会被补成“正常”。", `<button class="button" data-action="refresh">${icon("refresh")}刷新数据</button><button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建访问通道</button>`)}
+      ${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "info")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}
+      <div class="content-grid"><div class="stack">${primary}<section class="panel dashboard-tunnels"><div class="panel-header"><div><h2>访问通道</h2><p>公网 HTTP URL 支持自定义端口，默认使用所属实例的 vhost_http_port</p></div><button class="text-button" data-route="tunnels">查看全部${icon("arrow")}</button></div>${renderTunnelCollection(state.tunnels.slice(0, 5), false)}</section></div>
+      <aside class="side-stack stack"><section class="panel"><div class="panel-header"><div><h2>继续任务</h2><p>所有操作直接请求当前同源 API</p></div></div><div class="panel-body stack" style="gap:10px"><button class="button button-secondary" data-action="add-device">${icon("device")}生成设备绑定材料</button><button class="button" data-route="devices">${icon("server")}查看设备与配置版本</button>${tunnel ? `<button class="button" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(tunnel))}">${icon("pulse")}通道状态监测</button>` : `<button class="button" data-route="tunnels">${icon("pulse")}通道状态监测</button>`}</div></section>
+      <section class="panel"><div class="panel-header"><div><h2>最近操作</h2><p>GET /api/v1/audit</p></div></div><div class="panel-body">${renderAudit(4)}</div></section></aside></div>
+      <div class="summary-strip" aria-label="API 数据摘要"><div class="summary-item"><strong>${state.resources.tunnels.loaded ? state.tunnels.length : "—"}</strong><span>访问通道</span></div><div class="summary-item"><strong>${state.resources.devices.loaded ? state.devices.length : "—"}</strong><span>已绑定设备</span></div><div class="summary-item"><strong>${state.resources.devices.loaded ? `${synced}/${state.devices.length}` : "—"}</strong><span>配置版本一致的设备</span></div><div class="summary-item"><strong>${state.resources.tunnels.loaded ? verified : "—"}</strong><span>有外部可达证据的通道</span></div></div></section>`;
+  }
+
+  function renderTunnelCollection(tunnels, includeEmptyAction = true) {
+    const resource = state.resources.tunnels;
+    if (resource.loading) return loadingBlock("正在读取访问通道");
+    if (resource.error) return errorBanner(resource.error, "refresh-tunnels");
+    if (!tunnels.length) return emptyState("tunnels", state.tunnelQuery ? "没有匹配的访问通道" : "暂无访问通道", state.tunnelQuery ? "请更换搜索关键词。" : "创建后，列表只展示后端返回的配置与状态。", includeEmptyAction && !state.tunnelQuery ? `<button class="button button-secondary" data-action="new-tunnel">${icon("plus")}创建 HTTP 通道</button>` : "");
+    const rows = tunnels.map((tunnel) => {
+      const device = deviceFor(tunnel);
+      const id = tunnelId(tunnel);
+      const publicURL = publicUrlFor(tunnel);
+      return `<tr data-tunnel-id="${escapeHtml(id)}"><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong><a class="public-address" href="${escapeHtml(publicURL)}" target="_blank" rel="noopener noreferrer">${escapeHtml(publicURL || "公网地址未完整")}</a></div></td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(tunnel, "local_ip", "localIP")))}:${escapeHtml(valueOrMissing(get(tunnel, "local_port", "localPort")))}</small></div></td><td>${tunnelStatus(tunnel)}</td><td><div class="row-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(publicURL)}" data-label="公网地址" ${publicURL ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button></div></td></tr>`;
+    }).join("");
+    const cards = tunnels.map((tunnel) => {
+      const device = deviceFor(tunnel);
+      const id = tunnelId(tunnel);
+      const publicURL = publicUrlFor(tunnel);
+      return `<article class="data-card" data-tunnel-id="${escapeHtml(id)}"><div class="data-card-top"><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong><a class="public-address" href="${escapeHtml(publicURL)}" target="_blank" rel="noopener noreferrer">${escapeHtml(publicURL || "公网地址未完整")}</a></div>${tunnelStatus(tunnel)}</div><div class="data-card-meta"><div><span>所属设备</span><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong></div><div><span>本地服务</span><strong>${escapeHtml(valueOrMissing(get(tunnel, "local_ip", "localIP")))}:${escapeHtml(valueOrMissing(get(tunnel, "local_port", "localPort")))}</strong></div></div><div class="data-card-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(publicURL)}" data-label="公网地址" ${publicURL ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button></div></article>`;
+    }).join("");
+    return `<div class="table-wrap desktop-data-table"><table class="data-table tunnel-table"><thead><tr><th>通道与公网入口</th><th>远程归属 / 本地服务</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table></div><div class="mobile-data-list">${cards}</div>`;
+  }
+
+  function normalizeDomain(value) {
+    const raw = String(value || "").trim().toLowerCase();
+    if (!raw) throw new Error("请输入公网域名或 IP。");
+    if (raw.includes("://") || /[\s/?#@]/.test(raw)) throw new Error("公网地址不能包含协议、凭据、路径、查询参数或片段。");
+    const entry = publicEntryParts(raw);
+    const host = entry.host.replace(/\.$/, "");
+    if (!host || host.length > 253) throw new Error("公网主机名格式无效。");
+    if (entry.explicitColon && (!/^\d+$/.test(entry.portText) || !Number.isInteger(entry.port) || entry.port < 1 || entry.port > 65535)) throw new Error("公网端口必须是 1–65535 的整数。");
+    if (!validIP(host)) {
+      const labels = host.split(".");
+      if (labels.some((label) => !label || label.length > 63 || label.startsWith("-") || label.endsWith("-") || !/^[a-z0-9-]+$/.test(label))) throw new Error("公网域名格式无效，请输入域名、IP 或 IP:端口。");
+    }
+    if (host.includes(":")) return entry.port ? `[${host}]:${entry.port}` : `[${host}]`;
+    return entry.port ? `${host}:${entry.port}` : host;
+  }
+
+  function validIP(value) {
+    const ip = String(value || "").trim();
+    const parts = ip.split(".");
+    if (parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255)) return ip;
+    if (ip.includes(":") && /^[0-9a-fA-F:]+$/.test(ip)) {
+      try { new URL(`http://[${ip}]`); return ip.toLowerCase(); } catch (_) { /* 后续统一报错 */ }
+    }
+    return null;
+  }
+
+  function validateTunnelDraft(draft) {
+    const errors = {};
+    if (!draft.device_id) errors.device_id = "请选择归属设备。";
+    if (!draft.name.trim()) errors.name = "请输入通道名称。";
+    else if ([...draft.name.trim()].length > 128) errors.name = "通道名称不能超过 128 个字符。";
+    if (!validIP(draft.local_ip)) errors.local_ip = "请输入有效的 IPv4 或 IPv6 地址。";
+    const port = Number(draft.local_port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) errors.local_port = "本地端口必须是 1–65535 的整数。";
+    try { draft.custom_domain = normalizeDomain(draft.custom_domain); }
+    catch (error) { errors.custom_domain = error.message; }
+    return errors;
+  }
+
+  function fieldError(key) {
+    return state.tunnelFieldErrors[key] ? `<p class="field-error" id="error-${key}">${escapeHtml(state.tunnelFieldErrors[key])}</p>` : "";
+  }
+
+  function tunnelPreview() {
+    const draft = state.tunnelDraft;
+    const device = state.devices.find((item) => deviceId(item) === draft.device_id) || state.devices[0];
+    const relay = relayFor(device);
+    const port = get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort");
+    let normalized = "";
+    try { normalized = normalizeDomain(draft.custom_domain); } catch (_) { /* 输入尚未完整 */ }
+    const entry = publicEntryParts(normalized);
+    const previewPort = entry.port || port;
+    const previewHost = entry.host.includes(":") ? `[${entry.host}]` : entry.host;
+    return normalized && previewPort ? `http://${previewHost}:${previewPort}` : "填写域名或 IP 后生成公网入口";
+  }
+
+  function renderTunnelForm() {
+    if (!state.showTunnelForm) return "";
+    const draft = state.tunnelDraft;
+    const editing = Boolean(state.editingTunnelId);
+    if (!draft.device_id && state.devices.length) draft.device_id = deviceId(state.devices[0]);
+    const preview = tunnelPreview();
+    return `<section class="panel section-gap" id="create-tunnel-panel"><div class="panel-header"><div><h2>${editing ? "编辑 HTTP 访问通道" : "新建 HTTP 访问通道"}</h2><p>${editing ? "PUT /api/v1/tunnels/{channel_id} · 保存后重新下发" : "POST /api/v1/tunnels · 创建不代表公网可达"}</p></div><button class="icon-button" data-action="cancel-tunnel" aria-label="关闭创建表单">${icon("close")}</button></div><form id="tunnel-form" novalidate><div class="panel-body"><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>只提交正式契约字段</strong><p>device_id、name、local_ip、local_port、custom_domain。支持域名、IP 或 IP:端口；未指定端口时使用所属实例的 vhost_http_port。</p></div></div>
+      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="128" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div><div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口就是该设备 frps 的 vhost 监听端口；未填端口时使用分配端口。预览：<span class="code-value" id="public-preview">${escapeHtml(preview)}</span></p>${fieldError("custom_domain")}</div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !state.devices.length ? "disabled" : ""}><option value="">请选择设备</option>${state.devices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${state.devices.length ? "" : '<p class="field-help">没有可选设备。请先生成绑定材料并完成连接端绑定。</p>'}${fieldError("device_id")}</div><div class="field"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" inputmode="decimal" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" step="1" value="${escapeHtml(draft.local_port)}" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div></aside></div></div></div>
+      ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form></section>`;
+  }
+
+  function renderTunnels() {
+    const query = state.tunnelQuery.trim().toLowerCase();
+    const tunnels = state.tunnels.filter((tunnel) => !query || `${get(tunnel, "name") || ""} ${get(tunnel, "custom_domain", "customDomain") || ""} ${get(tunnel, "local_ip", "localIP") || ""} ${get(tunnel, "local_port", "localPort") || ""}`.toLowerCase().includes(query));
+    return `<section>${pageHeading("访问通道", "", `<button class="button" data-action="refresh-tunnels">${icon("refresh")}刷新</button><button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建访问通道</button>`)}
+      ${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "info")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}
+      ${renderTunnelForm()}<div class="filter-bar section-gap"><div class="search-field">${icon("search")}<input id="tunnel-search" type="search" placeholder="搜索名称、域名、IP 或端口" value="${escapeHtml(state.tunnelQuery)}" aria-label="搜索访问通道"></div></div><section class="panel">${renderTunnelCollection(tunnels)}</section></section>`;
+  }
+
+  function renderDeviceCollection() {
+    const resource = state.resources.devices;
+    if (resource.loading) return loadingBlock("正在读取设备");
+    if (resource.error) return errorBanner(resource.error, "refresh-devices");
+    if (!state.devices.length) return emptyState("device", "尚未绑定设备", "生成一次性绑定材料，再在连接端提交 manager_url、enrollment_id 和 secret。", `<button class="button button-primary" data-action="add-device">${icon("plus")}生成绑定材料</button>`);
+    const rows = state.devices.map((device) => {
+      const id = deviceId(device);
+      const relay = relayFor(device);
+      const desired = get(device, "desired_revision", "desiredRevision");
+      const observed = get(device, "observed_revision", "observedRevision");
+      const stale = desired !== undefined && observed !== undefined && Number(desired) !== Number(observed);
+      const revoked = boolValue(get(device, "revoked")) || ["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase());
+      return `<tr><td><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(id || "设备 ID 未提供")} · ${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div></td><td>${managementStatus(device)}</td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong><small class="numeric">bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</small></div></td><td><div class="cell-stack"><strong class="numeric">要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong><small>${desired === undefined || observed === undefined ? "版本信息不完整" : (stale ? "等待实际生效" : "版本一致")}</small></div></td><td><div class="row-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销</button></div></td></tr>`;
+    }).join("");
+    const cards = state.devices.map((device) => {
+      const id = deviceId(device);
+      const relay = relayFor(device);
+      const desired = get(device, "desired_revision", "desiredRevision");
+      const observed = get(device, "observed_revision", "observedRevision");
+      const revoked = boolValue(get(device, "revoked")) || ["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase());
+      return `<article class="data-card"><div class="data-card-top"><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div>${managementStatus(device)}</div><div class="data-card-meta"><div><span>设备 ID</span><strong class="code-value">${escapeHtml(id || "未提供")}</strong></div><div><span>专属实例</span><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong></div><div><span>专属端口</span><strong>bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</strong></div><div><span>配置版本</span><strong>要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong></div></div><div class="data-card-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销设备</button></div></article>`;
+    }).join("");
+    return `<div class="table-wrap desktop-data-table"><table class="device-table"><thead><tr><th>设备</th><th>管理状态</th><th>专属实例与端口</th><th>配置版本</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table></div><div class="mobile-data-list">${cards}</div>`;
+  }
+
+  function renderDevices() {
+    return `<section>${pageHeading("设备管理", "", `<button class="button" data-action="refresh-devices">${icon("refresh")}刷新</button><button class="button button-primary" data-action="add-device">${icon("plus")}添加设备</button>`)}${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "info")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<section class="panel">${renderDeviceCollection()}</section></section>`;
+  }
+
+  const diagnosticDefinitions = [
+    { key: "local_service", title: "本地服务", subtitle: "确认应用本身可以响应", source: "连接端 Agent · 本机服务探测" },
+    { key: "connector", title: "本地连接器", subtitle: "检查连接端与 frpc 管理状态", source: "连接端 Agent · loopback Admin / 状态上报" },
+    { key: "relay_instance", title: "设备专属 frps 实例", subtitle: "检查实例进程、TLS 与数据面连接", source: "管理中心 · 专属实例进程 / Server Plugin" },
+    { key: "registration", title: "通道注册", subtitle: "确认 HTTP 代理已注册到对应实例", source: "连接端状态 + 专属实例对账" },
+    { key: "public_access", title: "公网入口", subtitle: "从独立外部视角验证实际访问", source: "独立外部探测点 · 未提供时保持未验证" },
+  ];
+
+  function diagnosticItems() {
+    const result = state.dialog?.type === "channelStatus" ? state.dialog.result : null;
+    const items = asList(result, ["stages", "results", "diagnostics", "items"]);
+    return diagnosticDefinitions.map((definition, index) => {
+      const item = items.find((entry, itemIndex) => Number(get(entry, "stage", "index")) === index + 1 || get(entry, "key", "id") === definition.key || (!get(entry, "stage", "index", "key", "id") && itemIndex === index));
+      return { definition, item: item || null };
+    });
+  }
+
+  function diagnosticTone(item, index) {
+    if (!item) return { tone: "pending", label: "未验证", icon: "clock" };
+    const status = String(get(item, "status", "state", "result") || "").toLowerCase();
+    let tone = "pending";
+    let label = status || "未验证";
+    if (["pass", "passed", "ok", "success", "healthy", "running", "reachable", "verified"].includes(status)) { tone = "complete"; label = "已通过"; }
+    else if (["error", "failed", "failure", "unreachable", "timeout", "unhealthy"].includes(status)) { tone = "error"; label = "需要处理"; }
+    else if (["warning", "degraded", "partial"].includes(status)) { tone = "warning"; label = "需要注意"; }
+    else if (["pending", "skipped", "not_run", "unverified", "unknown"].includes(status)) label = "未验证";
+    if (index === 4 && tone === "complete") {
+      const source = String(get(item, "source", "collector") || "");
+      const externalEvidence = boolValue(get(item, "external_probe", "externalProbe", "verified")) || /外部|external/i.test(source);
+      if (!externalEvidence) return { tone: "pending", label: "未验证 · 无外部探测证据", icon: "clock" };
+    }
+    return { tone, label, icon: tone === "complete" ? "check" : (tone === "error" ? "error" : (tone === "warning" ? "warning" : "clock")) };
+  }
+
+  function renderDiagnosticStages() {
+    return diagnosticItems().map(({ definition, item }, index) => {
+      const stageNumber = index + 1;
+      const status = diagnosticTone(item, stageNumber - 1);
+      const expanded = state.expandedStages.has(stageNumber) || status.tone === "error";
+      const detail = get(item, "message", "detail", "summary") || (item ? "后端未提供该段文字结果" : "尚未执行或后端未返回该段结果");
+      const evidence = get(item, "evidence", "proof", "observation") || "未提供证据";
+      const source = get(item, "source", "collector") || definition.source;
+      const action = get(item, "action", "remediation", "recommendation");
+      return `<li class="stage ${status.tone} ${expanded ? "expanded" : ""}"><span class="stage-marker">${icon(status.icon)}</span><div class="stage-card"><button class="stage-toggle" data-action="toggle-stage" data-stage="${stageNumber}" aria-expanded="${expanded}" aria-controls="stage-evidence-${stageNumber}"><div class="stage-heading"><strong>${escapeHtml(definition.title)}</strong><small>${escapeHtml(definition.subtitle)}</small></div>${statusPill(status.tone === "complete" ? "success" : (status.tone === "pending" ? "neutral" : status.tone), status.label, status.icon)}${icon("chevron")}</button>${expanded ? `<div class="stage-evidence" id="stage-evidence-${stageNumber}"><dl class="evidence-box"><dt>检测结果</dt><dd>${escapeHtml(detail)}</dd><dt>证据</dt><dd>${escapeHtml(evidence)}</dd><dt>采集来源</dt><dd>${escapeHtml(source)}</dd>${action ? `<dt>建议动作</dt><dd>${escapeHtml(action)}</dd>` : ""}</dl></div>` : ""}</div></li>`;
+    }).join("");
+  }
+
+  function renderSettings() {
+    return `<section>${state.healthError ? errorBanner(state.healthError, "refresh-health") : ""}<section class="panel settings-actions-panel"><div class="settings-actions"><button class="button" data-action="refresh-health">${icon("refresh")}刷新状态</button><button class="button" data-action="toggle-theme">${icon(document.documentElement.dataset.theme === "dark" ? "sun" : "moon")}切换主题</button><button class="button button-danger" data-action="logout">${icon("logout")}退出登录</button></div></section></section>`;
+  }
+
+  function render() {
+    if (!state.token || appShell.hidden) { renderHealth(); return; }
+    document.querySelectorAll(".nav-item").forEach((button) => {
+      const active = button.dataset.route === state.route;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
+    });
+    const count = document.querySelector("#tunnel-nav-count");
+    count.hidden = !state.resources.tunnels.loaded;
+    count.textContent = String(state.tunnels.length);
+    document.querySelector("#current-route-name").textContent = routeNames[state.route];
+    document.title = `${routeNames[state.route]} · 云桥管理中心`;
+    const views = { dashboard: renderDashboard, tunnels: renderTunnels, devices: renderDevices, settings: renderSettings };
+    main.innerHTML = views[state.route]();
+    renderHealth();
+  }
+
+  function goRoute(route, focus = true) {
+    if (!allowedRoutes.includes(route)) return;
+    state.route = route;
+    state.notice = null;
+    history.replaceState(null, "", `#${route}`);
+    closeMobileNav(false);
+    render();
+    if (focus) main.focus({ preventScroll: true });
+  }
+
+  function openTunnelForm(tunnel = null) {
+    if (!state.devices.length && !state.resources.devices.loading) loadResource("devices");
+    state.editingTunnelId = tunnel ? tunnelId(tunnel) : null;
+    state.tunnelDraft = tunnel ? {
+      device_id: String(get(tunnel, "device_id", "deviceId") || ""),
+      name: String(get(tunnel, "name") || ""),
+      local_ip: String(get(tunnel, "local_ip", "localIP") || "127.0.0.1"),
+      local_port: String(get(tunnel, "local_port", "localPort") || ""),
+      custom_domain: String(get(tunnel, "custom_domain", "customDomain") || ""),
+    } : { device_id: "", name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" };
+    state.showTunnelForm = true;
+    state.tunnelFormError = null;
+    state.tunnelFieldErrors = {};
+    goRoute("tunnels", false);
+    window.setTimeout(() => (document.querySelector("#tunnel-device") || document.querySelector("#create-tunnel-panel"))?.focus(), 0);
+  }
+
+  async function submitTunnel(form) {
+    const data = new FormData(form);
+    const draft = {
+      device_id: String(data.get("device_id") || ""),
+      name: String(data.get("name") || "").trim(),
+      local_ip: String(data.get("local_ip") || "").trim(),
+      local_port: String(data.get("local_port") || ""),
+      custom_domain: String(data.get("custom_domain") || ""),
+    };
+    state.tunnelDraft = draft;
+    state.tunnelFieldErrors = validateTunnelDraft(draft);
+    state.tunnelFormError = null;
+    if (Object.keys(state.tunnelFieldErrors).length) {
+      render();
+      const first = Object.keys(state.tunnelFieldErrors)[0];
+      document.querySelector(`[data-draft="${first}"]`)?.focus();
+      return;
+    }
+    const editing = Boolean(state.editingTunnelId);
+    state.tunnelSubmitting = true;
+    render();
+    try {
+      const request = editing
+        ? { method: "PUT", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } }
+        : { method: "POST", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } };
+      await apiRequest(editing ? `/api/v1/tunnels/${encodeURIComponent(state.editingTunnelId)}` : "/api/v1/tunnels", request);
+      state.showTunnelForm = false;
+      state.editingTunnelId = null;
+      state.tunnelDraft = { device_id: draft.device_id, name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" };
+      state.notice = { tone: "success", title: editing ? "访问通道修改已保存" : "访问通道创建请求已成功", message: "后端已接受配置。公网 HTTP 入口仍需外部探测，当前不能据此宣称可用。" };
+      showToast(editing ? "访问通道已更新" : "访问通道已创建", "配置成功与公网可达是两件事。" );
+      await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
+      render();
+      document.querySelector("#tunnel-search")?.focus();
+    } catch (error) {
+      state.tunnelSubmitting = false;
+      state.tunnelFormError = error;
+      render();
+      document.querySelector("#tunnel-form-error")?.setAttribute("tabindex", "-1");
+      document.querySelector("#tunnel-form-error")?.focus();
+    } finally {
+      state.tunnelSubmitting = false;
+      const button = document.querySelector("#create-tunnel-submit");
+      if (button) {
+        button.disabled = !state.devices.length;
+        button.classList.remove("button-loading");
+        button.innerHTML = `${icon("plus")}${editing ? "保存修改" : "创建访问通道"}`;
+      }
+    }
+  }
+
+  async function deleteTunnel(id) {
+    const tunnel = state.tunnels.find((item) => tunnelId(item) === id);
+    if (!tunnel || !id) return;
+    const name = valueOrMissing(get(tunnel, "name"));
+    if (!window.confirm(`确定删除通道“${name}”吗？删除后将停止下发该代理配置。`)) return;
+    try {
+      await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (state.editingTunnelId === id) {
+        state.showTunnelForm = false;
+        state.editingTunnelId = null;
+      }
+      showToast("访问通道已删除", "配置已从管理中心删除，是否已同步以设备实际生效状态为准。" );
+      await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
+      render();
+    } catch (error) {
+      showToast("删除失败", errorDetails(error).message, "error");
+    }
+  }
+
+  function openTaskDialog(model, focusSelector) {
+    state.dialog = model;
+    state.dialogReturnFocus = document.activeElement;
+    state.dialogAbort = new AbortController();
+    renderDialog();
+    if (!dialog.open) dialog.showModal();
+    window.setTimeout(() => dialogContent.querySelector(focusSelector)?.focus(), 0);
+  }
+
+  function closeTaskDialog() {
+    state.dialogAbort?.abort();
+    state.dialogAbort = null;
+    state.dialog = null;
+    if (dialog.open) dialog.close();
+    dialogContent.replaceChildren();
+    if (state.dialogReturnFocus?.isConnected) state.dialogReturnFocus.focus();
+    state.dialogReturnFocus = null;
+  }
+
+  function renderDialog() {
+    const model = state.dialog;
+    if (!model) return;
+    if (model.type === "enrollment") {
+      let body;
+      if (model.enrollment) {
+        const material = model.enrollment;
+        const rows = [
+          ["manager_url", "管理中心 HTTPS URL", get(material, "manager_url", "managerUrl")],
+          ["enrollment_id", "enrollment_id", get(material, "enrollment_id", "enrollmentId")],
+          ["secret", "一次性 secret", get(material, "secret")],
+          ["expires_at", "expires_at", get(material, "expires_at", "expiresAt")],
+        ];
+        const missing = rows.filter((row) => !row[2]).length;
+        const importBlob = [get(material, "manager_url", "managerUrl"), get(material, "enrollment_id", "enrollmentId"), get(material, "secret")].filter(Boolean).join("\n");
+        body = `${missing ? `<div class="alert-banner">${icon("warning")}<div class="alert-body"><strong>API 响应缺少 ${missing} 个绑定字段</strong><p>缺失字段显示为“未提供”，不会用当前地址或随机值补齐。请修复后端契约后再绑定。</p></div></div>` : `<div class="alert-banner alert-success">${icon("check")}<div class="alert-body"><strong>一次性绑定材料已生成</strong><p>点击“一键复制接入材料”，再到连接端点击“一键导入”粘贴即可完成填写。秘密不会保存到 localStorage，也不会写入前端日志。</p></div></div>`}<div class="material-actions"><button class="button button-primary" data-action="copy" data-value="${escapeHtml(importBlob)}" data-label="接入材料（管理中心地址 + enrollment_id + secret）">${icon("copy")}一键复制接入材料</button></div><div class="material-list">${rows.map(([key, label, value]) => `<div class="material-value"><div class="field"><label for="material-${key}">${escapeHtml(label)}</label><input id="material-${key}" class="${key === "secret" ? "code-value" : ""}" readonly value="${escapeHtml(key === "expires_at" && value ? formatDate(value) : valueOrMissing(value))}"></div><button class="icon-button" data-action="copy" data-value="${escapeHtml(value || "")}" data-label="${escapeHtml(label)}" aria-label="复制 ${escapeHtml(label)}" ${value ? "" : "disabled"}>${icon("copy")}</button></div>`).join("")}</div>`;
+      } else {
+        body = `<div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>只通过真实 API 生成</strong><p>点击生成将发送 POST /api/v1/enrollments，请求体为 {}。不会在浏览器中伪造设备、端口或接入秘密。</p></div></div>${model.error ? `<div class="form-message" role="alert">${formError(model.error)}</div>` : ""}`;
+      }
+      dialogContent.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">生成设备绑定材料</h2><p>将完整材料交给待绑定设备的连接端。</p></div><div class="dialog-body">${body}</div><div class="dialog-footer"><button class="button" data-action="close-dialog">${model.enrollment ? "关闭并清除内存材料" : "取消"}</button>${model.enrollment ? "" : `<button class="button button-primary ${model.loading ? "button-loading" : ""}" data-action="generate-enrollment" ${model.loading ? "disabled" : ""}>${icon(model.loading ? "refresh" : "key")}${model.loading ? "正在生成" : "生成一次性材料"}</button>`}</div>`;
+    } else if (model.type === "deviceStatus") {
+      const device = model.device;
+      const relay = relayFor(device);
+      const desired = get(device, "desired_revision", "desiredRevision");
+      const observed = get(device, "observed_revision", "observedRevision");
+      const facts = [
+        ["设备", valueOrMissing(get(device, "name"))],
+        ["管理状态", valueOrMissing(get(device, "management_state", "managementState", "management_status", "managementStatus"))],
+        ["专属实例", valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id"))],
+        ["实例状态", valueOrMissing(get(relay, "engine_state", "engineState"))],
+        ["配置要求 / 实际", `${valueOrMissing(desired)} / ${valueOrMissing(observed)}`],
+        ["bind / HTTP", `${valueOrMissing(get(relay, "bind_port", "bindPort"))} / ${valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort"))}`],
+        ["最近管理连接", formatDate(get(device, "last_management_at", "lastManagementAt"))],
+      ];
+      const body = `<div class="alert-banner alert-info">${icon("pulse")}<div class="alert-body"><strong>设备状态监测</strong><p>仅展示设备 API 返回的真实状态；管理在线、实例运行与公网通道可用是不同概念。</p></div></div><dl class="review-list">${facts.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
+      dialogContent.innerHTML = '<div class="dialog-header"><h2 id="dialog-title">设备状态监测</h2><p>设备、管理连接与专属实例</p></div><div class="dialog-body">' + body + '</div><div class="dialog-footer"><button class="button" data-action="close-dialog">关闭</button></div>';
+    } else if (model.type === "channelStatus") {
+      const tunnel = model.tunnel;
+      const publicURL = publicUrlFor(tunnel);
+      let detail = `<div class="alert-banner alert-info">${icon("pulse")}<div class="alert-body"><strong>通道状态监测</strong><p>${escapeHtml(publicURL || "公网地址未完整")} · 列表只显示状态，五段证据在弹窗内查看。</p></div></div>`;
+      if (model.result) detail += `<ol class="timeline">${renderDiagnosticStages()}</ol>`;
+      if (model.loading) detail += loadingBlock(model.result ? "正在等待设备返回剩余检测" : "正在采集通道状态与五段证据");
+      else if (model.error) detail += errorBanner(model.error, null);
+      else if (model.warning) detail += `<div class="alert-banner alert-warning">${icon("warning")}<div class="alert-body"><strong>检测尚未完整返回</strong><p>${escapeHtml(model.warning)}</p></div></div>`;
+      else if (!model.result) detail += `<div class="note"><strong>尚未执行本次检测</strong><p>点击“开始状态检测”后，才会调用真实诊断 API。没有外部探测时，公网入口仍保持未验证。</p></div>`;
+      dialogContent.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">${escapeHtml(valueOrMissing(get(tunnel, "name")))} · 状态监测</h2><p>${escapeHtml(valueOrMissing(get(deviceFor(tunnel), "name")))} · HTTP 通道</p></div><div class="dialog-body">${detail}</div><div class="dialog-footer"><button class="button" data-action="close-dialog">关闭</button><button class="button button-primary ${model.loading ? "button-loading" : ""}" data-action="run-diagnostic" ${model.loading ? "disabled" : ""}>${icon("pulse")}${model.result ? "重新检测" : "开始状态检测"}</button></div>`;
+    } else if (model.type === "revoke") {
+      const device = model.device;
+      const relay = relayFor(device);
+      dialogContent.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">确认撤销设备</h2><p>这是第二次确认；只有后端接受请求后才会刷新状态。</p></div><form id="revoke-form"><div class="dialog-body"><div class="alert-banner alert-error">${icon("warning")}<div class="alert-body"><strong>${escapeHtml(valueOrMissing(get(device, "name")))} 将失去管理权限</strong><p>目标接口 POST /api/v1/devices/${escapeHtml(deviceId(device))}/revoke。后端应停止并禁止拉起专属实例 ${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}，同时处理数据面凭据。</p></div></div><div class="check-row"><input id="revoke-confirm" type="checkbox" required><label for="revoke-confirm">我确认撤销此设备，并了解其访问通道可能中断。此操作不会在连接端提供“解除绑定”入口。</label></div>${model.error ? `<div class="form-message" role="alert">${formError(model.error)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="close-dialog">取消</button><button class="button button-danger ${model.loading ? "button-loading" : ""}" id="confirm-revoke" type="submit" disabled>${icon("stop")}${model.loading ? "正在撤销" : "确认撤销设备"}</button></div></form>`;
+    }
+  }
+
+  async function generateEnrollment() {
+    if (!state.dialog || state.dialog.type !== "enrollment" || state.dialog.loading) return;
+    state.dialog.loading = true;
+    state.dialog.error = null;
+    renderDialog();
+    try {
+      const enrollment = await apiRequest("/api/v1/enrollments", { method: "POST", body: {}, signal: state.dialogAbort.signal });
+      if (!state.dialog || state.dialog.type !== "enrollment") return;
+      state.dialog.enrollment = enrollment || {};
+      renderDialog();
+      dialogContent.querySelector('[data-action="copy"]')?.focus();
+    } catch (error) {
+      if (!state.dialog || state.dialog.type !== "enrollment" || error.code === "aborted") return;
+      state.dialog.error = error;
+      state.dialog.loading = false;
+      renderDialog();
+      dialogContent.querySelector('[data-action="generate-enrollment"]')?.focus();
+    } finally {
+      if (state.dialog?.type === "enrollment") state.dialog.loading = false;
+    }
+  }
+
+  async function revokeDevice() {
+    const model = state.dialog;
+    if (!model || model.type !== "revoke" || model.loading) return;
+    if (!document.querySelector("#revoke-confirm").checked) return;
+    model.loading = true;
+    model.error = null;
+    document.querySelector("#confirm-revoke").disabled = true;
+    document.querySelector("#confirm-revoke").classList.add("button-loading");
+    try {
+      await apiRequest(`/api/v1/devices/${encodeURIComponent(deviceId(model.device))}/revoke`, { method: "POST", body: {}, signal: state.dialogAbort.signal });
+      closeTaskDialog();
+      state.notice = { tone: "success", title: "设备撤销请求已被后端接受", message: "设备与实例状态正在从 API 重新读取；页面没有自行推断数据面已停止。" };
+      showToast("撤销请求已接受", "正在重新读取设备与审计状态。" );
+      await Promise.all([loadResource("devices"), loadResource("tunnels"), loadResource("audit")]);
+    } catch (error) {
+      if (error.code === "aborted" || !state.dialog) return;
+      model.error = error;
+      model.loading = false;
+      renderDialog();
+      const checkbox = document.querySelector("#revoke-confirm");
+      if (checkbox) { checkbox.checked = true; document.querySelector("#confirm-revoke").disabled = false; }
+      checkbox?.focus();
+    }
+  }
+
+  function diagnosticSettled(result) {
+    const taskStatus = String(result?.status || result?.task?.status || "").toLowerCase();
+    if (["succeeded", "failed", "timeout", "cancelled"].includes(taskStatus)) return true;
+    const stages = asList(result, ["stages", "results", "diagnostics", "items"]);
+    return [1, 2, 3, 4].every((stageNumber) => {
+      const item = stages.find((entry, index) => Number(get(entry, "stage", "index")) === stageNumber || index === stageNumber - 1);
+      if (!item) return false;
+      if (Array.isArray(item.results)) return item.results.length > 0;
+      return String(get(item, "status", "state") || "").toLowerCase() !== "not_run";
+    });
+  }
+
+  async function runDiagnostic() {
+    const model = state.dialog;
+    if (!model || model.type !== "channelStatus" || model.loading) return;
+    model.loading = true;
+    model.error = null;
+    model.warning = null;
+    model.result = null;
+    renderDialog();
+    try {
+      let result = await apiRequest("/api/v1/diagnostics", { method: "POST", body: { tunnel_id: tunnelId(model.tunnel) }, signal: state.dialogAbort.signal, timeout: 45000 }) || {};
+      model.result = result;
+      for (let attempt = 0; attempt < 25 && !diagnosticSettled(result); attempt++) {
+        const taskID = get(result?.task, "task_id", "taskId") || get(result, "task_id", "taskId");
+        if (!taskID) break;
+        renderDialog();
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        if (state.dialog !== model) return;
+        result = await apiRequest(`/api/v1/diagnostics?task_id=${encodeURIComponent(taskID)}`, { signal: state.dialogAbort.signal, timeout: 10000 });
+        model.result = result;
+      }
+      if (!diagnosticSettled(model.result)) model.warning = "部分检测尚未返回。请确认设备在线、frpc 正常后重新检测；未返回的项目仍保持未验证。";
+    } catch (error) {
+      if (error.code === "aborted" || state.dialog !== model) return;
+      model.error = error;
+    } finally {
+      if (state.dialog === model) {
+        model.loading = false;
+        renderDialog();
+      }
+    }
+  }
+
+  function syncMobileNav() {
+    if (!mobileMedia.matches) {
+      state.navOpen = false;
+      sidebar.classList.remove("open");
+      sidebar.inert = false;
+      workspace.inert = false;
+      document.querySelector("#sidebar-scrim").hidden = true;
+      mobileMenu.setAttribute("aria-expanded", "false");
+      return;
+    }
+    sidebar.inert = !state.navOpen;
+    workspace.inert = state.navOpen;
+    sidebar.classList.toggle("open", state.navOpen);
+    document.querySelector("#sidebar-scrim").hidden = !state.navOpen;
+    mobileMenu.setAttribute("aria-expanded", String(state.navOpen));
+  }
+
+  function openMobileNav() {
+    if (!mobileMedia.matches) return;
+    state.navOpen = true;
+    syncMobileNav();
+    document.querySelector("#sidebar-close").focus();
+  }
+
+  function closeMobileNav(returnFocus = false) {
+    const wasOpen = state.navOpen;
+    state.navOpen = false;
+    syncMobileNav();
+    if (returnFocus && wasOpen && mobileMedia.matches) mobileMenu.focus();
+  }
+
+  document.addEventListener("click", (event) => {
+    const routeButton = event.target.closest("[data-route]");
+    if (routeButton) { goRoute(routeButton.dataset.route); return; }
+    const button = event.target.closest("[data-action]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.action;
+    if (action === "new-tunnel") openTunnelForm();
+    else if (action === "cancel-tunnel") { state.showTunnelForm = false; state.editingTunnelId = null; state.tunnelFormError = null; render(); }
+    else if (action === "refresh") refreshAll();
+    else if (action === "refresh-tunnels") loadResource("tunnels");
+    else if (action === "refresh-devices") loadResource("devices");
+    else if (action === "refresh-audit") loadResource("audit");
+    else if (action === "refresh-health") loadHealth();
+    else if (action === "add-device") openTaskDialog({ type: "enrollment", loading: false, error: null, enrollment: null }, '[data-action="generate-enrollment"]');
+    else if (action === "generate-enrollment") generateEnrollment();
+    else if (action === "close-dialog") closeTaskDialog();
+    else if (action === "copy") copyText(button.dataset.value, button.dataset.label);
+    else if (action === "revoke-device") {
+      const device = state.devices.find((item) => deviceId(item) === button.dataset.id);
+      if (device) openTaskDialog({ type: "revoke", device, loading: false, error: null }, "#revoke-confirm");
+    }
+    else if (action === "go-diagnostics") {
+      const tunnel = state.tunnels.find((item) => tunnelId(item) === button.dataset.id) || currentTunnel();
+      if (tunnel) {
+        state.selectedTunnelId = tunnelId(tunnel);
+        openTaskDialog({ type: "channelStatus", tunnel, loading: false, error: null, result: null }, '[data-action="run-diagnostic"]');
+      }
+    }
+    else if (action === "device-status") {
+      const device = state.devices.find((item) => deviceId(item) === button.dataset.id);
+      if (device) openTaskDialog({ type: "deviceStatus", device }, '[data-action="close-dialog"]');
+    }
+    else if (action === "edit-tunnel") {
+      const tunnel = state.tunnels.find((item) => tunnelId(item) === button.dataset.id);
+      if (tunnel) openTunnelForm(tunnel);
+    }
+    else if (action === "delete-tunnel") deleteTunnel(button.dataset.id);
+    else if (action === "run-diagnostic") runDiagnostic();
+    else if (action === "toggle-stage") {
+      const stage = Number(button.dataset.stage);
+      if (state.expandedStages.has(stage)) state.expandedStages.delete(stage); else state.expandedStages.add(stage);
+      if (state.dialog?.type === "channelStatus") renderDialog(); else render();
+      document.querySelector(`[data-action="toggle-stage"][data-stage="${stage}"]`)?.focus();
+    }
+    else if (action === "toggle-theme") toggleTheme();
+    else if (action === "logout") { clearToken(); state.devices = []; state.tunnels = []; state.audit = []; showLogin(); }
+  });
+
+  document.addEventListener("submit", (event) => {
+    if (event.target.id === "tunnel-form") { event.preventDefault(); submitTunnel(event.target); }
+    else if (event.target.id === "revoke-form") { event.preventDefault(); revokeDevice(); }
+  });
+
+  document.addEventListener("input", (event) => {
+    if (event.target.dataset.draft) {
+      const key = event.target.dataset.draft;
+      state.tunnelDraft[key] = event.target.value;
+      // Do not replace the input being edited. In particular, number inputs do
+      // not expose selectionStart, and mobile browsers may otherwise prepend the
+      // next digit after a full render.
+      if (key === "custom_domain") {
+        const preview = document.querySelector("#public-preview");
+        if (preview) preview.textContent = tunnelPreview();
+      }
+      return;
+    }
+    if (event.target.id === "tunnel-search") {
+      const position = event.target.selectionStart;
+      state.tunnelQuery = event.target.value;
+      render();
+      const input = document.querySelector("#tunnel-search");
+      input.focus();
+      input.setSelectionRange(position, position);
+    }
+  });
+
+  document.addEventListener("change", (event) => {
+    if (event.target.id === "revoke-confirm") document.querySelector("#confirm-revoke").disabled = !event.target.checked;
+    else if (event.target.dataset.draft === "device_id") { state.tunnelDraft.device_id = event.target.value; render(); document.querySelector("#tunnel-device").focus(); }
+  });
+
+  document.querySelector("#auth-screen").addEventListener("submit", async (event) => {
+    if (event.target.id !== "login-form") return;
+    event.preventDefault();
+    if (state.authLoading) return;
+    const setup = state.setupRequired === true;
+    const password = document.querySelector(setup ? "#setup-password" : "#admin-password")?.value || "";
+    if (setup) {
+      const confirm = document.querySelector("#setup-password-confirm")?.value || "";
+      if (password !== confirm) { showLogin(new ApiError("两次输入的密码不一致。", { code: "password_mismatch" })); return; }
+    }
+    if (!password) { showLogin(new ApiError("请输入管理员密码。", { code: "password_required" })); return; }
+    setAuthLoading(true);
+    try {
+      let response;
+      if (setup) {
+        response = await apiRequest("/api/auth/setup", { method: "POST", auth: false, body: { password, password_confirm: password, public_url: document.querySelector("#setup-public-url")?.value || "" } });
+        history.replaceState(null, "", "/");
+      } else {
+        response = await apiRequest("/api/auth/login", { method: "POST", auth: false, body: { password } });
+      }
+      state.setupRequired = false;
+      await establishSession(response.token);
+    } catch (error) {
+      showLogin(error);
+    } finally {
+      setAuthLoading(false);
+    }
+  });
+  document.querySelector("#theme-toggle").addEventListener("click", toggleTheme);
+  mobileMenu.addEventListener("click", openMobileNav);
+  document.querySelector("#sidebar-close").addEventListener("click", () => closeMobileNav(true));
+  document.querySelector("#sidebar-scrim").addEventListener("click", () => closeMobileNav(true));
+  mobileMedia.addEventListener("change", syncMobileNav);
+  window.addEventListener("hashchange", () => { if (state.token && allowedRoutes.includes(location.hash.slice(1))) goRoute(location.hash.slice(1)); });
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeTaskDialog(); });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) closeTaskDialog(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.navOpen) { event.preventDefault(); closeMobileNav(true); }
+    if (event.key === "Tab" && state.navOpen && mobileMedia.matches) {
+      const focusable = [...sidebar.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((element) => !element.hidden);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+
+  async function bootstrap() {
+    initTheme();
+    setEnvironmentLabels();
+    let configured = window.__YUNQIAO_API_BASE__ || window.location.origin;
+    try { configured = sameOriginBase(configured); state.baseURL = configured; } catch (_) { state.baseURL = window.location.origin; }
+    syncMobileNav();
+    let token = null;
+    try { token = sessionStorage.getItem(TOKEN_KEY); } catch (_) { /* 无持久会话 */ }
+    try {
+      const status = await apiRequest("/api/auth/status", { auth: false });
+      state.setupRequired = get(status, "setup_required", "setupRequired") === true;
+    } catch (_) {
+      state.setupRequired = false;
+    }
+    loadHealth();
+    if (token && !state.setupRequired) await establishSession(token, true);
+    else showLogin();
+  }
+
+  bootstrap();
+})();

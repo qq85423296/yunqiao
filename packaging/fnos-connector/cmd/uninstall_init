@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+exec "${TRIM_APPDEST}/scripts/start-stop-status" stop

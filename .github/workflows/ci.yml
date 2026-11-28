@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Download and verify official frp archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/yunqiao-frp-v0.72.0
+          base='https://github.com/fatedier/frp/releases/download/v0.72.0'
+          curl -fsSL "$base/frp_0.72.0_linux_amd64.tar.gz" -o /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz
+          curl -fsSL "$base/frp_0.72.0_linux_arm64.tar.gz" -o /tmp/frp_0.72.0_linux_arm64.tar.gz
+          echo 'daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804  /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz' | sha256sum -c -
+          echo '02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf  /tmp/frp_0.72.0_linux_arm64.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz -C /tmp/yunqiao-frp-v0.72.0
+      - name: Go checks
+        run: |
+          go vet ./...
+          go test ./...
+      - name: JavaScript and shell checks
+        run: |
+          node --check web/manager/app.js
+          node --check web/connector/app.js
+          sh -n packaging/start.sh
+          sh -n packaging/stop.sh
+          sh -n packaging/quickstart.sh
+          sh -n scripts/install-manager.sh
+      - name: Build and verify release artifacts
+        env:
+          GO_BIN: go
+          FRP_AMD64_ARCHIVE: /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz
+          FRP_ARM64_ARCHIVE: /tmp/frp_0.72.0_linux_arm64.tar.gz
+        run: |
+          scripts/build_release.sh
+          python3 tests/package_release.py

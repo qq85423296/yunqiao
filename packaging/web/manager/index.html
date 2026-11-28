@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>云桥管理中心 · 分发占位页</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #07111f; color: #e8f0fb; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+    main { max-width: 44rem; margin: 2rem; padding: 2.5rem; border: 1px solid #29445d; border-radius: 1.25rem; background: #0d1c2c; }
+    h1 { margin-top: 0; font-size: 2rem; } p, li { color: #b5c7d9; line-height: 1.7; }
+    strong { color: #8bd8ca; } code { color: #d7e7f7; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>云桥管理中心</h1>
+    <p><strong>这是发布包中的静态占位页，不是完整管理后台。</strong></p>
+    <p>此 Linux 包只包含管理中心 Go 二进制和对应架构的官方 frps。实际设备、通道、SQLite 与引擎状态必须由真实后端提供，本页不显示模拟成功状态。</p>
+    <ul>
+      <li>先按安装脚本提示人工核对配置，再启动 systemd 服务。</li>
+      <li>生产管理入口必须使用 HTTPS；本页不开放登录或绑定接口。</li>
+      <li>归档中的 FRP_ARCHIVE_SHA256 用于核对官方 frp 来源。</li>
+    </ul>
+  </main>
+</body>
+</html>

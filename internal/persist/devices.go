@@ -1,0 +1,141 @@
+package persist
+
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+const deviceColumns = `
+	d.device_id, d.enrollment_id, d.name, d.platform, d.arch, d.created_at,
+	d.control_token_hash, d.data_token_hash, d.data_token_nonce, d.data_token_ciphertext,
+	d.status, d.start_disabled, d.revocation_epoch, d.desired_revision, d.observed_revision,
+	d.last_error, d.local_cleanup, d.data_plane_state, d.control_revoked, d.external_access,
+	d.revoked_at, r.relay_instance_id, r.allocation_index, r.bind_port, r.vhost_http_port,
+	r.remote_port_start, r.remote_port_end, r.desired_state, r.engine_state`
+
+// LoadDevices restores private device records and their relay allocations.
+func (s *Store) LoadDevices() ([]Device, error) {
+	rows, err := s.db.Query(`SELECT ` + deviceColumns + `
+		FROM devices d JOIN relay_allocations r ON r.device_id = d.device_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var devices []Device
+	for rows.Next() {
+		device, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, device)
+	}
+	return devices, rows.Err()
+}
+
+// RevokeDevice creates a permanent tombstone, increments the epoch and desired
+// revision once, disables future starts and erases reusable device credentials.
+// It records stop_pending; an external lifecycle owner must perform and attest
+// any real relay process stop.
+func (s *Store) RevokeDevice(deviceID string, now time.Time, audit AuditEntry) (Device, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Device{}, err
+	}
+	defer tx.Rollback()
+	row := tx.QueryRow(`SELECT `+deviceColumns+`
+		FROM devices d JOIN relay_allocations r ON r.device_id = d.device_id
+		WHERE d.device_id = ?`, deviceID)
+	device, err := scanDevice(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, ErrDeviceNotFound
+	}
+	if err != nil {
+		return Device{}, err
+	}
+	audit.Action = "device_revoke"
+	audit.ObjectType = "device"
+	audit.ObjectID = device.DeviceID
+	audit.DeviceID = device.DeviceID
+	audit.RelayInstanceID = device.Relay.RelayInstanceID
+	audit.CreatedAt = now.UTC()
+	audit.ErrorCode = ""
+	if device.Status == "revoked" && device.StartDisabled && device.ControlRevoked {
+		audit.Revision = device.DesiredRevision
+		audit.Result = "noop"
+		if err := appendAuditTx(tx, audit); err != nil {
+			return Device{}, err
+		}
+		return device, tx.Commit()
+	}
+
+	device.Status = "revoked"
+	device.StartDisabled = true
+	device.RevocationEpoch++
+	device.DesiredRevision++
+	device.DataPlaneState = "stop_pending"
+	device.ControlRevoked = true
+	device.LocalCleanup = "unconfirmed"
+	device.RevokedAt = now.UTC()
+	device.ControlTokenHash = [32]byte{}
+	device.DataTokenHash = [32]byte{}
+	device.DataTokenNonce = nil
+	device.DataTokenCiphertext = nil
+	device.Relay.DesiredState = "desired_stopped"
+
+	_, err = tx.Exec(`
+		UPDATE devices SET
+			status = 'revoked', start_disabled = 1, revocation_epoch = ?,
+			desired_revision = ?, data_plane_state = ?, control_revoked = 1,
+			local_cleanup = 'unconfirmed', revoked_at = ?, control_token_hash = ?, data_token_hash = ?,
+			data_token_nonce = NULL, data_token_ciphertext = NULL
+		WHERE device_id = ?`,
+		device.RevocationEpoch, device.DesiredRevision, device.DataPlaneState,
+		timeNanos(device.RevokedAt), device.ControlTokenHash[:], device.DataTokenHash[:], deviceID,
+	)
+	if err != nil {
+		return Device{}, err
+	}
+	if _, err := tx.Exec(`
+		UPDATE relay_allocations SET desired_state = 'desired_stopped' WHERE device_id = ?`,
+		deviceID); err != nil {
+		return Device{}, err
+	}
+	audit.Revision = device.DesiredRevision
+	audit.Result = "success"
+	if err := appendAuditTx(tx, audit); err != nil {
+		return Device{}, err
+	}
+	return device, tx.Commit()
+}
+
+func scanDevice(row scanner) (Device, error) {
+	var device Device
+	var controlHash, dataHash []byte
+	var createdAt, revokedAt int64
+	var startDisabled, controlRevoked int
+	err := row.Scan(
+		&device.DeviceID, &device.EnrollmentID, &device.Name, &device.Platform, &device.Arch,
+		&createdAt, &controlHash, &dataHash, &device.DataTokenNonce, &device.DataTokenCiphertext,
+		&device.Status, &startDisabled, &device.RevocationEpoch, &device.DesiredRevision,
+		&device.ObservedRevision, &device.LastError, &device.LocalCleanup, &device.DataPlaneState,
+		&controlRevoked, &device.ExternalAccess, &revokedAt, &device.Relay.RelayInstanceID,
+		&device.Relay.AllocationIndex, &device.Relay.BindPort, &device.Relay.VhostHTTPPort,
+		&device.Relay.RemotePortStart, &device.Relay.RemotePortEnd, &device.Relay.DesiredState,
+		&device.Relay.EngineState,
+	)
+	if err != nil {
+		return Device{}, err
+	}
+	if err := copyHash(device.ControlTokenHash[:], controlHash); err != nil {
+		return Device{}, err
+	}
+	if err := copyHash(device.DataTokenHash[:], dataHash); err != nil {
+		return Device{}, err
+	}
+	device.CreatedAt = fromNanos(createdAt)
+	device.RevokedAt = fromNanos(revokedAt)
+	device.StartDisabled = startDisabled != 0
+	device.ControlRevoked = controlRevoked != 0
+	return device, nil
+}

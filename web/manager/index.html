@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18354a">
+  <meta name="description" content="云桥管理中心：管理设备、HTTP 访问通道与五段连通诊断。">
+  <title>云桥 · 管理中心</title>
+  <base href="/app/yunqiao-manager/">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <svg class="svg-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="i-route" viewBox="0 0 24 24"><path d="M4 18c4-8 12-4 16-12M4 18h4v-4M20 6h-4v4"/><circle cx="4" cy="18" r="2"/><circle cx="20" cy="6" r="2"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5 10v10h14V10M9 20v-6h6v6"/></symbol>
+    <symbol id="i-tunnels" viewBox="0 0 24 24"><path d="M4 17V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3Z"/><path d="M8 12h8M8 8h8M8 16h5"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21h-4v-.08a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3v-4h.08a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3h4v.08a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.15.62.7 1.03 1.55 1H21v4h-.08a1.7 1.7 0 0 0-1.52 1Z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24"><path d="M10.3 3.7 2.2 18a2 2 0 0 0 1.74 3h16.12a2 2 0 0 0 1.74-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.4-1L20 12M4 12l2.5 5a7 7 0 0 0 11.4-1"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42M6.35 17.65l-1.42 1.42"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v5c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6l-8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-device" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 17h6M12 7v5M9 10l3 3 3-3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 5l3 3M14 7l3 3"/></symbol>
+  </defs></svg>
+
+  <section class="auth-screen" id="auth-screen" aria-labelledby="auth-title">
+    <div class="auth-layout">
+      <div class="auth-intro">
+        <div class="auth-brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-route"/></svg></span><span><strong>云桥</strong><small>管理中心</small></span></div>
+        <h1 id="auth-title">让每条远程访问路径，都有据可查。</h1>
+        <p>从本地服务到公网入口，统一管理连接设备、HTTP 通道与分阶段诊断。这里不展示原型数据，也不把进程在线当作公网可用。</p>
+        <div class="auth-facts"><span><svg aria-hidden="true"><use href="#i-shield"/></svg>Admin Bearer 鉴权</span><span><svg aria-hidden="true"><use href="#i-route"/></svg>每设备独立 frps 实例</span></div>
+      </div>
+      <div class="auth-panel">
+        <div class="environment-line"><span class="status-dot warning"></span><span id="environment-label">本地开发 · 未验证</span></div>
+        <h2>登录管理中心</h2>
+        <p class="auth-description">输入管理员令牌以读取真实 API。令牌仅保存在当前标签页的 sessionStorage，关闭标签页后清除。</p>
+        <form id="login-form" novalidate>
+          <div class="field"><label for="admin-token">Admin Bearer token</label><input id="admin-token" name="token" type="password" autocomplete="current-password" required spellcheck="false"><p class="field-help">只需输入令牌本身，不要包含“Bearer”前缀。</p></div>
+          <details class="api-options"><summary>同源 API 地址</summary><div class="field"><label for="api-base">baseURL</label><input id="api-base" name="baseURL" type="url" inputmode="url" spellcheck="false"><p class="field-help">必须与当前页面同源，默认使用当前源。跨源凭据请求不会被发送。</p></div></details>
+          <div id="login-error" class="form-message" role="alert" hidden></div>
+          <button class="button button-primary button-large auth-submit" id="login-submit" type="submit"><svg aria-hidden="true"><use href="#i-key"/></svg><span>验证并登录</span></button>
+        </form>
+        <div class="auth-health" id="auth-health" role="status"><span class="skeleton-line skeleton"></span><span class="skeleton-line short skeleton"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><svg><use href="#i-route"/></svg></span><span><strong>云桥</strong><small>管理中心</small></span></div>
+      <button class="icon-button sidebar-close" id="sidebar-close" aria-label="关闭导航"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      <div class="environment-badge"><span class="status-dot warning"></span><span id="sidebar-environment">本地开发 · 未验证</span></div>
+      <nav class="nav-list" aria-label="管理中心菜单">
+        <button class="nav-item active" data-route="dashboard" aria-current="page"><svg aria-hidden="true"><use href="#i-home"/></svg><span>概览</span></button>
+        <button class="nav-item" data-route="devices"><svg aria-hidden="true"><use href="#i-device"/></svg><span>设备管理</span></button>
+        <button class="nav-item" data-route="tunnels"><svg aria-hidden="true"><use href="#i-tunnels"/></svg><span>访问通道</span><span class="nav-count" id="tunnel-nav-count" hidden>0</span></button>
+        <button class="nav-item" data-route="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button>
+      </nav>
+      <button class="button sidebar-create" data-action="new-tunnel"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建访问通道</button>
+      <div class="sidebar-foot"><div class="sidebar-note"><svg aria-hidden="true"><use href="#i-info"/></svg><p>管理在线、引擎运行与公网可达是三种不同状态。</p></div><button class="text-button sidebar-logout" data-action="logout"><svg aria-hidden="true"><use href="#i-logout"/></svg>退出当前会话</button></div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+    <div class="workspace" id="workspace">
+      <header class="topbar"><button class="icon-button mobile-menu" id="mobile-menu" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar"><svg aria-hidden="true"><use href="#i-menu"/></svg></button><div class="breadcrumb"><span>云桥</span><svg aria-hidden="true"><use href="#i-chevron"/></svg><strong id="current-route-name">概览</strong></div><div class="topbar-actions"><span class="health-label" id="health-label"><span class="status-dot"></span>正在读取 health</span><button class="icon-button" id="theme-toggle" aria-label="切换深色模式" title="切换明暗主题"><svg aria-hidden="true"><use href="#i-moon"/></svg></button></div></header>
+      <main id="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <dialog id="task-dialog" class="task-dialog" aria-labelledby="dialog-title"><div class="dialog-shell"><button class="icon-button dialog-close" data-action="close-dialog" aria-label="关闭对话框"><svg aria-hidden="true"><use href="#i-close"/></svg></button><div id="dialog-content"></div></div></dialog>
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+  <noscript><div class="noscript">云桥管理中心需要 JavaScript 调用本地 API。请启用 JavaScript 后刷新。</div></noscript>
+  <script src="app.js" defer></script>
+</body>
+</html>

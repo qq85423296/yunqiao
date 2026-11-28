@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+: "${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+. "${TRIM_APPDEST}/scripts/lib/package-common.sh"
+if [ -e "${TRIM_PKGVAR}/connector.env" ] || [ -d "${TRIM_PKGVAR}/data" ]; then
+    yunqiao_backup_config install
+fi
+yunqiao_initialize_data
+printf 'Install hook preserved existing data. Review %s/connector.env before manually starting the app.\n' "${TRIM_PKGVAR}"

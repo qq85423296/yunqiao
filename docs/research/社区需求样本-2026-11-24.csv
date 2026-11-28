@@ -1,0 +1,13 @@
+分类,需求或供给,回复数,浏览数,证据日期或快照,链接,当前判断
+相册家庭,建议飞牛TV增加相册功能方便老年人在电视上看照片,193,24900,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=1627,高优先验证的第三方TV相册机会；浏览量不是下载量
+相册家庭,希望飞牛能出TV版相册这样在电视机上一起看看家庭照片就方便了,16,2566,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=23343,第二条独立TV相册需求；官方2025年回复优先级较低不能代表当前路线图
+相册网络,相册可以添加远程挂载中局域网里的照片吗,150,43949,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=844,远程照片目录扩展机会；不能等同官方相册已支持
+网盘同步,有支持天翼云盘的计划吗,114,18181,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=2215,历史需求强但当前商店已有天翼云盘v1.1.20；不再视为空白
+媒体影视,猫窝Meow手机电脑电视共用一个后端带弹幕直播和自家片库,23,917,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=77220,跨端影视已有强竞品；功能来自作者自述未实测
+下载运维,建议尽快出应用版迅雷目前docker版迅雷问题太多了,19,5718,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=11835,历史资源治理信号；最近回复较旧不能断言当前问题仍存在
+AI办公,WorkBuddy飞牛fnOS原生版5.11.0支持多设备任务协同,26,2247,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=77064,AI Agent驻留NAS有关注但供给密集；功能来自作者自述未实测
+办公效率,笔记界大火的Obsidian能上架飞牛应用吗,9,1250,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=60767,知识发布工作流信号；当前已有多款笔记应用需差异化
+网络运维,建议官方给nginx开一个可用户添加的conf.d目录,59,9685,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=6703,官方系统扩展需求；不建议第三方修改系统Nginx配置
+相册安全,相册增加隐私相册功能,45,6392,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=2439,需要官方相册与客户端权限一致；独立加密柜不能完全替代
+智能家居,安装docker版Home Assistant并集成HACS,76,54141,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=3450,历史高浏览且官方已有HA；机会仅在集成迁移运维而非HA本体
+相册竞品,FlyPic当前问题及后续优化说明20251217,22,1730,2026-11-24,https://club.fnnas.com/forum.php?mod=viewthread&tid=47667,已有网页相册竞品；扫描和内存痛点可做TV与性能差异化

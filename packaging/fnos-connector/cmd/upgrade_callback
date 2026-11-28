@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+: "${TRIM_APPDEST:?TRIM_APPDEST is required}"
+: "${TRIM_PKGVAR:?TRIM_PKGVAR is required}"
+. "${TRIM_APPDEST}/scripts/lib/package-common.sh"
+yunqiao_initialize_data
+printf 'Upgrade hook retained the existing private configuration and data.\n'
