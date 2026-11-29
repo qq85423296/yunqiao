@@ -373,6 +373,8 @@ tbody tr:hover { background: var(--surface-2); }
 .check-row input { flex: 0 0 auto; width: 17px; height: 17px; margin-top: 3px; accent-color: var(--teal-600); }
 .check-row label { color: var(--ink-2); font-size: 12px; }
 .toast-region { position: fixed; z-index: 100; right: 20px; bottom: 20px; display: grid; gap: 8px; width: min(360px, calc(100vw - 40px)); }
+.dialog-toast-region { position: absolute; z-index: 30; right: 16px; bottom: 16px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
+.dialog-toast-region .toast { pointer-events: auto; box-shadow: var(--shadow-md); }
 .toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-md); animation: toast-in .2s var(--ease); }
 .toast.success > svg { color: var(--teal-700); }
 .toast.error > svg { color: var(--red-700); }

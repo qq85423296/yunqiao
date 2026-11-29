@@ -315,7 +315,7 @@ try {
   await evaluate(`window.__copiedText = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('clipboard denied')) } }); document.execCommand = (command) => { window.__copiedText = document.activeElement?.value || ''; return command === 'copy'; };`);
   await click('#dialog-content .material-actions [data-action="copy"]');
   await waitFor(`window.__copiedText.split('\\n').map(s => s.trim()).filter(Boolean).length === 3`);
-  await check('Clipboard 被拒绝时仍成功复制三行接入材料', `window.__copiedText.startsWith('https://manager.test') && window.__copiedText.split('\\n')[1] === 'enr_test' && document.querySelector('#toast-region').innerText.includes('已复制')`);
+  await check('Clipboard 被拒绝时仍成功复制三行接入材料且提示位于弹窗上层', `window.__copiedText.startsWith('https://manager.test') && window.__copiedText.split('\\n')[1] === 'enr_test' && document.querySelector('#task-dialog .dialog-toast-region .toast') && !document.querySelector('#toast-region .toast')`);
   await click('#dialog-content [data-action="close-dialog"]');
   await check('关闭后秘密 DOM 被清除', `!document.body.innerText.includes('test-only-secret')`);
 
@@ -472,6 +472,10 @@ try {
   await check('帮助弹窗只保留部署命令与连接端说明', `document.querySelector('#rebind-dialog').open && document.querySelector('#deploy-command').innerText.includes('api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh') && document.querySelector('#rebind-dialog').innerText.includes('连接端使用') && !document.querySelector('#rebind-dialog').innerText.includes('GitHub') && !document.querySelector('#rebind-dialog').innerText.includes('算法边界')`);
   const helpCopyValue = await evaluate(`document.querySelector('#rebind-dialog [data-action="copy"]').dataset.value`);
   results.push({ name: '帮助复制按钮包含完整 GitHub 安装命令', pass: helpCopyValue === `curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash`, value: helpCopyValue });
+  await evaluate(`document.execCommand = (command) => { window.__copiedText = document.activeElement?.value || ''; return command === 'copy'; };`);
+  await click('#rebind-dialog [data-action="copy"]');
+  await waitFor(`document.querySelector('#rebind-dialog .dialog-toast-region .toast')`);
+  await check('连接端复制提示位于当前弹窗上层', `document.querySelector('#rebind-dialog .dialog-toast-region .toast')?.innerText.includes('已复制部署命令') && !document.querySelector('#toast-region')?.innerText.includes('已复制部署命令')`);
   await shot('connector-help-1440.png');
   await click('#rebind-dialog [data-action="close-rebind"]');
   await click('#theme-toggle');

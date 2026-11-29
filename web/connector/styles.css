@@ -216,6 +216,8 @@ input { caret-color: var(--teal-600); }
 .dialog-body { padding: 22px 26px 26px; }
 .dialog-footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding: 16px 26px; border-top: 1px solid var(--line); background: var(--surface-2); }
 .toast-region { position: fixed; z-index: 100; right: 20px; bottom: 20px; display: grid; gap: 8px; width: min(360px, calc(100vw - 40px)); }
+.dialog-toast-region { position: absolute; z-index: 30; right: 16px; bottom: 16px; width: min(340px, calc(100% - 32px)); pointer-events: none; }
+.dialog-toast-region .toast { pointer-events: auto; box-shadow: var(--shadow-md); }
 .toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; color: var(--ink); border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-md); animation: toast-in .2s var(--ease); }
 .toast.success > svg { color: var(--teal-700); }
 .toast.error > svg { color: var(--red-700); }

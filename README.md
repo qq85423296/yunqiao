@@ -28,7 +28,7 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-
 
 ```sh
 YUNQIAO_INSTALL_DIR=/www/wwwroot/yunqiao
-YUNQIAO_VERSION=v0.1.0
+YUNQIAO_VERSION=v0.1.1
 ```
 
 启动后直接打开管理中心首页：

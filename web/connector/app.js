@@ -110,7 +110,17 @@
     const toast = document.createElement("div");
     toast.className = `toast ${tone}`;
     toast.innerHTML = `${icon(tone === "error" ? "error" : "check")}<div><strong>${escapeHtml(title)}</strong>${message ? `<p>${escapeHtml(message)}</p>` : ""}</div>`;
-    document.querySelector("#toast-region").append(toast);
+    let region = document.querySelector("#toast-region");
+    const activeDialog = document.querySelector("dialog[open]");
+    if (activeDialog) {
+      region = activeDialog.querySelector(".dialog-toast-region");
+      if (!region) {
+        region = document.createElement("div");
+        region.className = "toast-region dialog-toast-region";
+        (activeDialog.querySelector(".dialog-shell") || activeDialog).append(region);
+      }
+    }
+    region.append(toast);
     setTimeout(() => toast.remove(), 4200);
   }
 

@@ -3,7 +3,7 @@
 set -eu
 
 REPO=${YUNQIAO_REPO:-qq85423296/yunqiao}
-VERSION=${YUNQIAO_VERSION:-v0.1.0}
+VERSION=${YUNQIAO_VERSION:-v0.1.1}
 INSTALL_DIR=${YUNQIAO_INSTALL_DIR:-/opt/yunqiao}
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -x "$BASE/bin/yunqiao-manager" ] && [ -x "$BASE/start.sh" ]; then
