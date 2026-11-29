@@ -215,37 +215,95 @@ if [ -z "$asset_id" ] || [ -z "$sums_id" ]; then
     exit 1
 fi
 
-http_get -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
-    "$API_ROOT/releases/assets/$sums_id" -o "$TMP/SHA256SUMS"
-EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS")
+# SHA256SUMS: try the API, then the direct release URL, then mirrors.
+SUMS_SOURCES=""
+if [ -n "${YUNQIAO_PACKAGE_SHA256:-}" ]; then
+    EXPECTED=$YUNQIAO_PACKAGE_SHA256
+else
+    for src in \
+        "$API_ROOT/releases/assets/$sums_id" \
+        "https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
+        "https://ghproxy.com/https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
+        "https://gh-proxy.com/https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS"; do
+        http_get -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
+            "$src" -o "$TMP/SHA256SUMS" 2>/dev/null && break || true
+    done
+    EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS" 2>/dev/null || true)
+fi
 if [ -z "$EXPECTED" ]; then
-    printf 'SHA256SUMS 中没有 %s 的校验值，拒绝安装。\n' "$PACKAGE" >&2
+    printf '无法获取 %s 的 SHA256 校验值，拒绝安装。可用 YUNQIAO_PACKAGE_SHA256 指定。\n' "$PACKAGE" >&2
     exit 1
 fi
+printf '期望 SHA256：%s\n' "$EXPECTED"
 
 PACKAGE_PATH="$TMP/$PACKAGE"
-attempt=0
-while [ "$attempt" -lt 8 ]; do
-    attempt=$((attempt + 1))
-    printf '下载 %s（第 %s 次尝试）…\n' "$PACKAGE" "$attempt"
-    curl --http1.1 -fsSL --connect-timeout 15 --max-time 120 \
-        -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
-        --continue-at - "$API_ROOT/releases/assets/$asset_id" -o "$PACKAGE_PATH" 2>/dev/null || true
-    actual_size=$(wc -c < "$PACKAGE_PATH" 2>/dev/null || printf '0')
-    if [ "$asset_size" -gt 0 ] && [ "$actual_size" -gt "$asset_size" ]; then
-        rm -f "$PACKAGE_PATH"
-    fi
-    actual_hash=$(sha256sum "$PACKAGE_PATH" 2>/dev/null | awk '{print $1}') || actual_hash=''
-    if [ "$actual_hash" = "$EXPECTED" ]; then
-        printf 'SHA256 校验通过。\n'
-        break
-    fi
-    if [ "$attempt" -ge 8 ]; then
-        printf '下载校验失败，已重试 8 次。\n' >&2
+
+# Explicit local package file: skip all downloads.
+if [ -n "${YUNQIAO_PACKAGE_FILE:-}" ] && [ -f "$YUNQIAO_PACKAGE_FILE" ]; then
+    cp "$YUNQIAO_PACKAGE_FILE" "$PACKAGE_PATH"
+    actual_hash=$(sha256sum "$PACKAGE_PATH" | awk '{print $1}')
+    if [ "$actual_hash" != "$EXPECTED" ]; then
+        printf '本地安装包 SHA256 不匹配，拒绝安装。\n' >&2
         exit 1
     fi
-    sleep 2
-done
+    printf '使用本地安装包，SHA256 校验通过。\n'
+fi
+
+# GitHub download sources, in order. Mirrors are integrity-safe because the
+# SHA256 is always verified. The asset API redirects to GitHub's CDN which is
+# often unreachable from mainland networks.
+GH_DIRECT="https://github.com/$REPO/releases/download/$LATEST_TAG/$PACKAGE"
+download_sources() {
+    printf '%s\n' "$GH_DIRECT"
+    printf 'https://ghproxy.com/%s\n' "$GH_DIRECT"
+    printf 'https://gh-proxy.com/%s\n' "$GH_DIRECT"
+    printf 'https://ghfast.top/%s\n' "$GH_DIRECT"
+    printf '%s\n' "$API_ROOT/releases/assets/$asset_id"
+}
+
+if [ ! -f "$PACKAGE_PATH" ]; then
+    total=0
+    for src in $(download_sources); do
+        [ -f "$PACKAGE_PATH" ] && break
+        for attempt in 1 2 3; do
+            total=$((total + 1))
+            printf '下载 %s（源 %s，第 %s 次尝试）…\n' "$PACKAGE" "$(printf '%s' "$src" | sed 's#https://##; s#/.*##')" "$attempt"
+            if printf '%s' "$src" | grep -q '/releases/assets/'; then
+                curl --http1.1 -fsSL --connect-timeout 15 --max-time 120 \
+                    -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
+                    --continue-at - "$src" -o "$PACKAGE_PATH" 2>/dev/null || true
+            else
+                curl --http1.1 -fsSL --connect-timeout 15 --max-time 120 \
+                    --retry 1 --retry-delay 2 --retry-all-errors \
+                    -H 'User-Agent: yunqiao-installer' \
+                    --continue-at - "$src" -o "$PACKAGE_PATH" 2>/dev/null || true
+            fi
+            actual_size=$(wc -c < "$PACKAGE_PATH" 2>/dev/null || printf '0')
+            if [ "$asset_size" -gt 0 ] && [ "$actual_size" -gt "$asset_size" ]; then
+                rm -f "$PACKAGE_PATH"
+            fi
+            actual_hash=$(sha256sum "$PACKAGE_PATH" 2>/dev/null | awk '{print $1}') || actual_hash=''
+            if [ "$actual_hash" = "$EXPECTED" ]; then
+                printf 'SHA256 校验通过。\n'
+                break
+            fi
+            sleep 2
+        done
+        if [ -f "$PACKAGE_PATH" ]; then
+            actual_hash=$(sha256sum "$PACKAGE_PATH" 2>/dev/null | awk '{print $1}') || actual_hash=''
+            [ "$actual_hash" = "$EXPECTED" ] && break
+            rm -f "$PACKAGE_PATH"
+        fi
+        [ "$total" -ge 15 ] && break
+    done
+fi
+
+if [ ! -f "$PACKAGE_PATH" ]; then
+    printf '所有下载源均失败。可手动下载 %s 后用 YUNQIAO_PACKAGE_FILE=/路径/文件 重试本命令。\n' "$PACKAGE" >&2
+    exit 1
+fi
+actual_hash=$(sha256sum "$PACKAGE_PATH" | awk '{print $1}')
+[ "$actual_hash" = "$EXPECTED" ] || { printf '安装包 SHA256 不匹配，拒绝安装。\n' >&2; exit 1; }
 
 stop_running_manager
 mkdir -p "$INSTALL_DIR"
