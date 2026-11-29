@@ -59,13 +59,29 @@ health_ok() {
 }
 
 stop_running_manager() {
+    # Try the owned stop script first, then always clear the port by process
+    # name and by port so a foreground instance without a PID file cannot
+    # block a one-command install or update.
     if [ -x "$TARGET/stop.sh" ]; then
         "$TARGET/stop.sh" || true
     fi
-    if health_ok; then
-        printf '端口 %s 上仍有云桥实例在运行，停止旧进程…\n' "$MANAGER_PORT"
+    if pgrep -x yunqiao-manager >/dev/null 2>&1; then
+        printf '停止正在运行的云桥实例（含前台实例）…\n'
         pkill -x yunqiao-manager 2>/dev/null || true
-        sleep 1
+        waited=0
+        while pgrep -x yunqiao-manager >/dev/null 2>&1 && [ "$waited" -lt 20 ]; do
+            waited=$((waited + 1))
+            sleep 0.25
+        done
+        if pgrep -x yunqiao-manager >/dev/null 2>&1; then
+            printf '旧实例未响应停止信号，强制结束…\n'
+            pkill -9 -x yunqiao-manager 2>/dev/null || true
+            sleep 1
+        fi
+    fi
+    if command -v fuser >/dev/null 2>&1; then
+        fuser -k "${MANAGER_PORT}"/tcp 2>/dev/null || true
+        sleep 0.5
     fi
 }
 
@@ -74,7 +90,12 @@ start_manager() {
         printf '云桥管理中心已在运行：http://127.0.0.1:%s\n' "$MANAGER_PORT"
         return 0
     fi
-    (cd "$TARGET" && nohup ./start.sh > manager.log 2>&1 &)
+    # Clear any stale process on the port so one command always ends running.
+    if pgrep -x yunqiao-manager >/dev/null 2>&1; then
+        pkill -x yunqiao-manager 2>/dev/null || true
+        sleep 1
+    fi
+    setsid sh -c "cd '$TARGET' && exec ./start.sh > manager.log 2>&1 < /dev/null" >/dev/null 2>&1 &
     waited=0
     while [ "$waited" -lt 40 ]; do
         if health_ok; then
@@ -142,7 +163,12 @@ fi
 
 if [ "$INSTALLED_VERSION" = "$LATEST_TAG" ]; then
     printf '已安装最新版本 %s，无需更新。\n' "$LATEST_TAG"
-    start_manager
+    if pgrep -x yunqiao-manager >/dev/null 2>&1; then
+        printf '检测到正在运行的实例，已确保最新版本运行。\n'
+        start_manager
+    else
+        start_manager
+    fi
     printf '停止服务：%s/stop.sh\n' "$TARGET"
     exit 0
 fi
