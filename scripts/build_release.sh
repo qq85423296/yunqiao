@@ -63,5 +63,7 @@ done
     --amd64-archive "${FRP_AMD64_ARCHIVE}" \
     --arm64-archive "${FRP_ARM64_ARCHIVE}"
 
+YUNQIAO_RELEASE_VERSION=${YUNQIAO_RELEASE_VERSION:-dev}
+
 "${PYTHON_BIN}" "${ROOT}/tests/package_release.py" --artifacts-only
 printf 'release build complete; artifacts are in %s\n' "${DIST}"

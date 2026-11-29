@@ -287,7 +287,7 @@ def check_linux_artifact(role: str, arch: str) -> None:
         prefix = f"yunqiao-{role}-linux-{arch}"
         engine = "frps" if role == "manager" else "frpc"
         expected = {
-            "LICENSE", "NOTICE", "LICENSE.frp", "FRP_ARCHIVE_SHA256",
+            "LICENSE", "NOTICE", "LICENSE.frp", "FRP_ARCHIVE_SHA256", "yunqiao-version",
             f"bin/yunqiao-{role}", f"bin/{engine}", f"config/{role}.env.example",
             "scripts/install.sh", "scripts/run.sh", f"systemd/yunqiao-{role}.service", "web/index.html", "web/styles.css", "web/app.js",
         }
@@ -307,6 +307,9 @@ def check_linux_artifact(role: str, arch: str) -> None:
             check_elf(content, arch, f"{path.name}:{binary}")
         evidence = member_bytes(bundle, members[f"{prefix}/FRP_ARCHIVE_SHA256"]).decode("utf-8")
         require(ARCHIVE_LOCKS[arch][1] in evidence and ARCHIVE_LOCKS[arch][0] in evidence, f"archive hash evidence mismatch: {path.name}")
+        if role == "manager":
+            version_text = member_bytes(bundle, members[f"{prefix}/yunqiao-version"]).decode("utf-8").strip()
+            require(version_text != "" and version_text != "dev", f"manager package lacks a real release version: {version_text!r}")
         require(b"Apache License" in member_bytes(bundle, members[f"{prefix}/LICENSE.frp"]), "upstream frp license missing")
         source_unit = PACKAGING / f"linux/{role}/yunqiao-{role}.service"
         require(member_bytes(bundle, members[f"{prefix}/systemd/yunqiao-{role}.service"]) == source_unit.read_bytes(), "packaged unit differs from reviewed source")
@@ -338,7 +341,7 @@ def check_fnos_artifact(arch: str) -> None:
         app_members_list = app_bundle.getmembers()
         app_members = {member.name.rstrip("/"): member for member in app_members_list}
         expected_app = {
-            "LICENSE", "NOTICE", "LICENSE.frp", "FRP_ARCHIVE_SHA256", "bin/yunqiao-connector", "bin/frpc",
+            "LICENSE", "NOTICE", "LICENSE.frp", "FRP_ARCHIVE_SHA256", "yunqiao-version", "bin/yunqiao-connector", "bin/frpc",
             "config/connector.env", "config/privilege", "config/resource", "scripts/start-stop-status",
             "scripts/lib/package-common.sh", "ui/config", "ui/index.html", "ui/style.css",
             "ui/images/icon_64.png", "ui/images/icon_256.png",

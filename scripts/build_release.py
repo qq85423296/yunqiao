@@ -164,6 +164,9 @@ def atomic_copy(source: Path, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
+RELEASE_VERSION = os.environ.get("YUNQIAO_RELEASE_VERSION", "dev")
+
+
 def add_common_files(root: Path, stage: Path, archive: Path, arch: str) -> None:
     copy_file(root / "packaging/common/LICENSE", stage / "LICENSE")
     copy_file(root / "packaging/common/NOTICE", stage / "NOTICE")
@@ -171,6 +174,9 @@ def add_common_files(root: Path, stage: Path, archive: Path, arch: str) -> None:
     evidence = stage / "FRP_ARCHIVE_SHA256"
     evidence.write_text(f"{ARCHIVES[arch]['sha256']}  {ARCHIVES[arch]['name']}\n", encoding="utf-8")
     evidence.chmod(0o644)
+    version_file = stage / "yunqiao-version"
+    version_file.write_text(f"{RELEASE_VERSION}\n", encoding="utf-8")
+    version_file.chmod(0o644)
 
 
 def build_linux_package(root: Path, dist: Path, role: str, arch: str, archive: Path, temporary: Path) -> Path:

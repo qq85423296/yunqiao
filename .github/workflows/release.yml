@@ -33,6 +33,7 @@ jobs:
           GO_BIN: go
           FRP_AMD64_ARCHIVE: /tmp/frp_0.72.0_linux_amd64.tar.gz
           FRP_ARM64_ARCHIVE: /tmp/frp_0.72.0_linux_arm64.tar.gz
+          YUNQIAO_RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           set -o pipefail
           (scripts/build_release.sh && python3 tests/package_release.py) 2>&1 | tee build.log
