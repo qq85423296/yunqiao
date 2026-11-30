@@ -14,6 +14,7 @@
 set -eu
 
 REPO=${YUNQIAO_REPO:-qq85423296/yunqiao}
+GITEE_REPO=${YUNQIAO_GITEE_REPO:-zhpjuyun/yunqiao}
 PINNED_VERSION=${YUNQIAO_VERSION:-}
 ASSUME_YES=${YUNQIAO_YES:-0}
 DEFAULT_INSTALL_DIR=/opt/yunqiao
@@ -215,18 +216,17 @@ if [ -z "$asset_id" ] || [ -z "$sums_id" ]; then
     exit 1
 fi
 
-# SHA256SUMS: try the API, then the direct release URL, then mirrors.
-SUMS_SOURCES=""
+# SHA256SUMS: try Gitee first (fast in mainland China), then the API, then GitHub.
 if [ -n "${YUNQIAO_PACKAGE_SHA256:-}" ]; then
     EXPECTED=$YUNQIAO_PACKAGE_SHA256
 else
     for src in \
+        "https://gitee.com/$GITEE_REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
         "$API_ROOT/releases/assets/$sums_id" \
-        "https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
-        "https://ghproxy.com/https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
-        "https://gh-proxy.com/https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS"; do
-        http_get -H 'Accept: application/octet-stream' -H 'User-Agent: yunqiao-installer' \
-            "$src" -o "$TMP/SHA256SUMS" 2>/dev/null && break || true
+        "https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS"; do
+        curl --http1.1 -fsSL --connect-timeout 10 --max-time 60 \
+            -H 'User-Agent: yunqiao-installer' -H 'Accept: application/octet-stream' \
+            "$src" -o "$TMP/SHA256SUMS" 2>/dev/null && EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS" 2>/dev/null) && [ -n "$EXPECTED" ] && break || true
     done
     EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS" 2>/dev/null || true)
 fi
@@ -249,11 +249,11 @@ if [ -n "${YUNQIAO_PACKAGE_FILE:-}" ] && [ -f "$YUNQIAO_PACKAGE_FILE" ]; then
     printf '使用本地安装包，SHA256 校验通过。\n'
 fi
 
-# GitHub download sources, in order. Mirrors are integrity-safe because the
-# SHA256 is always verified. The asset API redirects to GitHub's CDN which is
-# often unreachable from mainland networks.
+# Download sources, in order. Gitee first for mainland speed; every source is
+# integrity-checked by SHA256 so mirrors cannot tamper with the package.
 GH_DIRECT="https://github.com/$REPO/releases/download/$LATEST_TAG/$PACKAGE"
 download_sources() {
+    printf 'https://gitee.com/%s/releases/download/%s/%s\n' "$GITEE_REPO" "$LATEST_TAG" "$PACKAGE"
     printf '%s\n' "$GH_DIRECT"
     printf 'https://ghproxy.com/%s\n' "$GH_DIRECT"
     printf 'https://gh-proxy.com/%s\n' "$GH_DIRECT"
