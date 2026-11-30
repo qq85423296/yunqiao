@@ -120,6 +120,10 @@ input { caret-color: var(--teal-600); }
 .import-area textarea:focus { border-color: var(--teal-600); box-shadow: 0 0 0 3px color-mix(in srgb, var(--teal-600) 15%, transparent); }
 .import-area textarea::placeholder { font-family: inherit; color: var(--muted); }
 .import-area .button { flex: 0 0 auto; margin-bottom: 1px; }
+.import-error { color: var(--red-700); }
+.simple-import { align-items: stretch; }
+.simple-import textarea { min-height: 108px; }
+.simple-import .field-help { line-height: 1.6; }
 @media (max-width: 480px) { .import-area { flex-direction: column; align-items: stretch; } }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 8px 14px; font-weight: 600; font-size: 13px; white-space: nowrap; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); transition: background .16s, border-color .16s, transform .16s var(--ease); }
 .button svg { width: 17px; height: 17px; }

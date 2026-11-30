@@ -135,8 +135,7 @@
     let saved = null;
     try { saved = localStorage.getItem(THEME_KEY); } catch (_) { /* 仅主题偏好 */ }
     setTheme(saved === "dark" || saved === "light" ? saved : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-    const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname);
-    document.querySelector("#environment-label").textContent = local ? "本地开发 · 未验证" : "运行环境 · 未外部验证";
+    document.querySelector(".environment-label").hidden = true;
   }
   function toggleTheme() {
     const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -157,17 +156,16 @@
   function validatePair(draft) {
     const errors = {};
     try { draft.manager_url = normalizeManagerURL(draft.manager_url); } catch (error) { errors.manager_url = error.message; }
-    if (!draft.enrollment_id.trim()) errors.enrollment_id = "请输入 enrollment_id，而不是单独的 6 位短码。";
-    else if ([...draft.enrollment_id.trim()].length > 128) errors.enrollment_id = "enrollment_id 不能超过 128 个字符。";
-    if (!draft.secret) errors.secret = "请输入一次性接入秘密。";
-    else if (draft.secret.length < 32 || /\s/.test(draft.secret)) errors.secret = "接入秘密应至少包含 128 bit 高熵材料，且不能包含空白。";
+    if (!draft.enrollment_id.trim()) errors.enrollment_id = "接入材料缺少 enrollment_id，请在管理中心重新复制完整材料。";
+    else if ([...draft.enrollment_id.trim()].length > 128) errors.enrollment_id = "接入材料格式不正确，请重新复制完整材料。";
+    if (!draft.secret) errors.secret = "接入材料缺少一次性 secret，请重新复制完整材料。";
+    else if (draft.secret.length < 32 || /\s/.test(draft.secret)) errors.secret = "接入秘密不完整或已失效，请在管理中心重新生成接入材料。";
     return errors;
   }
 
   function pairFields(draft, errors, prefix) {
-    return `<div class="import-area"><div class="field"><label for="${prefix}-import">一键导入接入材料</label><textarea id="${prefix}-import" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴管理中心“一键复制接入材料”的全部内容，自动填写下方三项"></textarea>${errors.import ? `<p class="field-help" style="color:var(--red-700)">${escapeHtml(errors.import)}</p>` : '<p class="field-help">支持管理中心一键复制的三行文本，也支持 JSON 格式。</p>'}</div><button type="button" class="button" data-action="import-material" data-prefix="${prefix}">${icon("arrow")}导入并填写</button></div><div class="form-grid"><div class="field"><label for="${prefix}-manager-url">管理中心地址</label><input id="${prefix}-manager-url" name="manager_url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:37000" value="${escapeHtml(draft.manager_url)}" aria-invalid="${!!errors.manager_url}" required>${errors.manager_url ? `<p class="field-help" style="color:var(--red-700)">${escapeHtml(errors.manager_url)}</p>` : '<p class="field-help">http:// 与 https:// 均可使用；公网长期部署建议使用 HTTPS。</p>'}</div>
-      <div class="field"><label for="${prefix}-enrollment-id">enrollment_id</label><input id="${prefix}-enrollment-id" name="enrollment_id" autocomplete="off" spellcheck="false" maxlength="128" value="${escapeHtml(draft.enrollment_id)}" aria-invalid="${!!errors.enrollment_id}" required>${errors.enrollment_id ? `<p class="field-help" style="color:var(--red-700)">${escapeHtml(errors.enrollment_id)}</p>` : ""}</div>
-      <div class="field"><label for="${prefix}-secret">一次性 secret</label><input id="${prefix}-secret" name="secret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" value="${escapeHtml(draft.secret)}" aria-invalid="${!!errors.secret}" required>${errors.secret ? `<p class="field-help" style="color:var(--red-700)">${escapeHtml(errors.secret)}</p>` : '<p class="field-help">秘密只随本次请求提交，不写入 localStorage，不写前端日志。</p>'}</div></div>`;
+    const importError = errors.import || errors.enrollment_id || errors.secret || errors.manager_url;
+    return `<div class="import-area simple-import"><div class="field"><label for="${prefix}-import">接入材料</label><textarea id="${prefix}-import" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴管理中心“一键复制接入材料”的全部内容">${escapeHtml(draft.importBlob || "")}</textarea>${importError ? `<p class="field-help import-error">${escapeHtml(importError)}</p>` : '<p class="field-help">支持三行文本或 JSON 格式，粘贴后点击按钮即可。</p>'}</div></div>`;
   }
 
   function parseImportBlob(text) {
@@ -190,27 +188,6 @@
     }
     if (!managerURL || !enrollmentID || !secret) return { error: "材料缺少必需字段，无法自动填写。" };
     return { manager_url: managerURL, enrollment_id: enrollmentID, secret };
-  }
-
-  function applyImport(prefix) {
-    const blob = document.querySelector(`#${prefix}-import`)?.value || "";
-    const parsed = parseImportBlob(blob);
-    if (prefix === "pair") {
-      if (parsed.error) { state.pairErrors = { import: parsed.error }; render(); document.querySelector("#pair-import")?.focus(); return; }
-      state.pairDraft = { manager_url: parsed.manager_url, enrollment_id: parsed.enrollment_id, secret: parsed.secret };
-      state.pairErrors = {};
-      render();
-      document.querySelector("#pair-manager-url")?.focus();
-    } else {
-      const model = state.rebind;
-      if (!model) return;
-      if (parsed.error) { model.errors = { import: parsed.error }; renderRebind(); dialogContent.querySelector("#rebind-import")?.focus(); return; }
-      model.draft = { manager_url: parsed.manager_url, enrollment_id: parsed.enrollment_id, secret: parsed.secret };
-      model.errors = {};
-      renderRebind();
-      dialogContent.querySelector("#rebind-manager-url")?.focus();
-    }
-    showToast("已导入接入材料", "三项已自动填写，请确认后提交。");
   }
 
   function legacyCopy(value) {
@@ -252,8 +229,8 @@
 
   function renderPair() {
     const uncertain = !!state.statusError;
-    return `<section class="pair-layout"><div class="pair-intro"><span class="brand-mark">${icon("device")}</span><h1>${uncertain ? "绑定状态待确认，仍可提交新材料。" : "把这台设备，接入你的管理中心。"}</h1><p>连接端只负责执行配置并回报实际状态。请在管理中心生成完整的一次性材料，不要只输入短数字码，也不要手工编辑 frpc。</p><div class="pair-facts"><span>${icon("shield")}管理地址、enrollment ID 和高熵秘密缺一不可</span><span>${icon("route")}绑定后由管理中心统一创建与修改访问通道</span><span>${icon("info")}管理连接在线不等于任何公网通道已验证</span></div></div>
-      <div class="panel pair-card"><h2>绑定到管理中心</h2><p>POST /api/pair · 成功后重新读取 GET /api/status</p>${uncertain ? errorBanner(state.statusError) : ""}${state.notice ? `<div class="alert-banner alert-${state.notice.tone}">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<form id="pair-form" novalidate>${pairFields(state.pairDraft, state.pairErrors, "pair")}${state.pairError ? `<div class="form-message" id="pair-error" role="alert">${errorMessage(state.pairError)}</div>` : ""}<button class="button button-primary button-large pair-submit ${state.pairLoading ? "button-loading" : ""}" id="pair-submit" type="submit" ${state.pairLoading ? "disabled" : ""}>${icon(state.pairLoading ? "refresh" : "route")}${state.pairLoading ? "正在绑定" : "绑定设备"}</button></form></div></section>`;
+    return `<section class="pair-layout"><div class="pair-intro"><span class="brand-mark">${icon("route")}</span><h1>把 NAS 上的服务发布到公网</h1><p>云桥用于把本地服务发布到公网。绑定后，管理中心统一创建和管理访问通道，连接端负责连接和查看状态。</p></div>
+      <div class="panel pair-card"><h2>绑定到管理中心</h2><p>在管理中心生成接入材料，一键复制后粘贴到下面即可。</p>${uncertain ? errorBanner(state.statusError) : ""}${state.notice ? `<div class="alert-banner alert-${state.notice.tone}">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<form id="pair-form" novalidate>${pairFields(state.pairDraft, state.pairErrors, "pair")}${state.pairError ? `<div class="form-message" id="pair-error" role="alert">${errorMessage(state.pairError)}</div>` : ""}<button class="button button-primary button-large pair-submit ${state.pairLoading ? "button-loading" : ""}" id="pair-submit" type="submit" ${state.pairLoading ? "disabled" : ""}>${icon(state.pairLoading ? "refresh" : "route")}${state.pairLoading ? "正在绑定" : "一键导入并绑定"}</button></form></div></section>`;
   }
 
   function managementStatus(status) {
@@ -328,16 +305,23 @@
   }
 
   async function submitPair(form) {
-    const data = new FormData(form);
-    const draft = { manager_url: String(data.get("manager_url") || ""), enrollment_id: String(data.get("enrollment_id") || ""), secret: String(data.get("secret") || "") };
+    const blob = form.querySelector("#pair-import")?.value || "";
+    const parsed = parseImportBlob(blob);
+    state.pairDraft = { importBlob: blob };
+    if (parsed.error) {
+      state.pairErrors = { import: parsed.error };
+      render();
+      form.querySelector("#pair-import")?.focus();
+      return;
+    }
+    const draft = { manager_url: parsed.manager_url, enrollment_id: parsed.enrollment_id, secret: parsed.secret, importBlob: blob };
     state.pairDraft = draft;
     state.pairErrors = validatePair(draft);
     state.pairError = null;
     state.notice = null;
     if (Object.keys(state.pairErrors).length) {
       render();
-      const fieldIDs = { manager_url: "pair-manager-url", enrollment_id: "pair-enrollment-id", secret: "pair-secret" };
-      document.querySelector(`#${fieldIDs[Object.keys(state.pairErrors)[0]]}`)?.focus();
+      form.querySelector("#pair-import")?.focus();
       return;
     }
     state.pairLoading = true;
@@ -364,7 +348,7 @@
     } finally {
       state.pairLoading = false;
       const button = document.querySelector("#pair-submit");
-      if (button) { button.disabled = false; button.classList.remove("button-loading"); button.innerHTML = `${icon("route")}绑定设备`; }
+      if (button) { button.disabled = false; button.classList.remove("button-loading"); button.innerHTML = `${icon("route")}一键导入并绑定`; }
     }
   }
 
@@ -372,7 +356,7 @@
     state.help = true;
     state.rebind = null;
     state.rebindReturnFocus = document.activeElement;
-    dialogContent.innerHTML = `<div class="dialog-header"><h2 id="rebind-title">部署与使用帮助</h2><p>管理中心、连接端和公网通道的关系</p></div><div class="dialog-body"><div class="note"><strong>管理中心部署</strong><p>在 VPS 执行下面的一行命令，自动安装最新版并校验；以后再次运行同一命令即可自动检测更新：</p><pre class="deploy-command"><code id="deploy-command">curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash</code></pre><button class="button button-small" data-action="copy" data-value="curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash" data-label="部署命令">${icon("copy")}复制部署命令</button></div><div class="note"><strong>连接端使用</strong><p>管理中心生成接入材料后，一键复制到本页面的一键导入即可。通道的创建、编辑和删除都在管理中心完成。</p></div></div><div class="dialog-footer"><button class="button" data-action="close-rebind">关闭</button></div>`;
+    dialogContent.innerHTML = `<div class="dialog-header"><h2 id="rebind-title">部署与使用帮助</h2><p>管理中心、连接端和公网通道的关系</p></div><div class="dialog-body"><div class="note"><strong>管理中心部署</strong><p>在 VPS 执行下面的一行命令，自动安装最新版并校验；以后再次运行同一命令即可自动检测更新：</p><pre class="deploy-command"><code id="deploy-command">curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash</code></pre><button class="button button-small" data-action="copy" data-value="curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash" data-label="部署命令">${icon("copy")}复制部署命令</button></div><div class="note"><strong>连接端使用</strong><p>管理中心生成接入材料后，一键复制到本页面的一键导入即可。通道的创建、编辑和删除都在管理中心完成。</p></div></div><div class="dialog-footer"><button class="button" data-action="close-rebind">关闭</button></div>`;
     if (!dialog.open) dialog.showModal();
     setTimeout(() => dialogContent.querySelector('[data-action="copy"]')?.focus(), 0);
   }
@@ -384,7 +368,7 @@
     state.rebindAbort = new AbortController();
     renderRebind();
     if (!dialog.open) dialog.showModal();
-    setTimeout(() => dialogContent.querySelector("#rebind-manager-url")?.focus(), 0);
+    setTimeout(() => dialogContent.querySelector("#rebind-import")?.focus(), 0);
   }
 
   function closeRebind() {
@@ -401,17 +385,20 @@
   function renderRebind() {
     const model = state.rebind;
     if (!model) return;
-    dialogContent.innerHTML = `<div class="dialog-header"><h2 id="rebind-title">编辑管理中心连接</h2><p>可修改管理地址或修复绑定；需要完整的一次性材料。</p></div><form id="rebind-form" novalidate><div class="dialog-body"><div class="alert-banner">${icon("warning")}<div class="alert-body"><strong>使用新的接入材料保存连接</strong><p>POST /api/rebind 成功后仍会重新读取 /api/status。旧绑定是否撤销、何时生效由管理中心决定。</p></div></div>${pairFields(model.draft, model.errors, "rebind")}${model.error ? `<div class="form-message" id="rebind-error" role="alert">${errorMessage(model.error)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="close-rebind">取消</button><button class="button button-primary ${model.loading ? "button-loading" : ""}" id="rebind-submit" type="submit" ${model.loading ? "disabled" : ""}>${icon(model.loading ? "refresh" : "route")}${model.loading ? "正在保存" : "保存管理中心连接"}</button></div></form>`;
+    dialogContent.innerHTML = `<div class="dialog-header"><h2 id="rebind-title">编辑管理中心连接</h2><p>粘贴新的接入材料即可保存。</p></div><form id="rebind-form" novalidate><div class="dialog-body">${pairFields(model.draft, model.errors, "rebind")}${model.error ? `<div class="form-message" id="rebind-error" role="alert">${errorMessage(model.error)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="close-rebind">取消</button><button class="button button-primary ${model.loading ? "button-loading" : ""}" id="rebind-submit" type="submit" ${model.loading ? "disabled" : ""}>${icon(model.loading ? "refresh" : "route")}${model.loading ? "正在保存" : "一键导入并保存"}</button></div></form>`;
   }
 
   async function submitRebind(form) {
     const model = state.rebind;
     if (!model || model.loading) return;
-    const data = new FormData(form);
-    model.draft = { manager_url: String(data.get("manager_url") || ""), enrollment_id: String(data.get("enrollment_id") || ""), secret: String(data.get("secret") || "") };
+    const blob = form.querySelector("#rebind-import")?.value || "";
+    const parsed = parseImportBlob(blob);
+    model.draft = { importBlob: blob };
+    if (parsed.error) { model.errors = { import: parsed.error }; renderRebind(); form.querySelector("#rebind-import")?.focus(); return; }
+    model.draft = { manager_url: parsed.manager_url, enrollment_id: parsed.enrollment_id, secret: parsed.secret, importBlob: blob };
     model.errors = validatePair(model.draft);
     model.error = null;
-    if (Object.keys(model.errors).length) { renderRebind(); dialogContent.querySelector("#rebind-manager-url")?.focus(); return; }
+    if (Object.keys(model.errors).length) { renderRebind(); form.querySelector("#rebind-import")?.focus(); return; }
     model.loading = true;
     renderRebind();
     try {
@@ -454,7 +441,6 @@
     if (action === "refresh") loadStatus({ announce: true });
     else if (action === "open-rebind") openRebind();
     else if (action === "close-rebind") closeRebind();
-    else if (action === "import-material") applyImport(button.dataset.prefix || "pair");
     else if (action === "copy") copyText(button.dataset.value, button.dataset.label);
     else if (action === "unbind") unbind();
   });

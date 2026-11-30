@@ -18,7 +18,13 @@
 
 ## 一键安装管理中心
 
-安装脚本自动识别 amd64/arm64，下载对应 GitHub Release，核对 SHA256 并执行 `start.sh`。安装与更新是同一条命令：再次运行会自动检测新版本，显示更新日志，确认后停止旧实例并保留数据目录完成升级：
+安装脚本自动识别 amd64/arm64，优先通过 Gitee 国内源下载对应 Release，核对 SHA256 并执行 `start.sh`。安装与更新是同一条命令：再次运行会自动检测新版本，显示更新日志，确认后停止旧实例并保留数据目录完成升级：
+
+```sh
+curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash
+```
+
+也可以使用 GitHub 获取同一个安装脚本：
 
 ```sh
 curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash
@@ -28,7 +34,7 @@ curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-
 
 ```sh
 YUNQIAO_INSTALL_DIR=/www/wwwroot/yunqiao    # 跳过路径提示
-YUNQIAO_VERSION=v0.1.2                      # 固定版本，默认自动最新
+YUNQIAO_VERSION=v0.1.5                      # 固定版本，默认自动最新
 YUNQIAO_YES=1                               # 跳过交互确认（适合无人值守）
 ```
 

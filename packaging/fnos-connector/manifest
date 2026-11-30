@@ -1,8 +1,8 @@
 appname               = yunqiao-connector
-version               = 0.4.10
+version               = 0.4.11
 display_name          = 云桥连接端
 desc                  = 云桥轻量连接端，携带独立 Agent 与当前架构官方 frpc；不包含管理中心或 frps。
-changelog             = 修复复制提示被模态弹窗遮罩压暗的问题；管理中心和连接端均在当前弹窗上层显示提示。
+changelog             = 简化首次绑定与编辑连接：仅保留接入材料和一键导入；移除手动输入框与技术说明，保留 Gitee 一键安装帮助。
 platform              = x86
 source                = thirdparty
 maintainer            = Yunqiao contributors
