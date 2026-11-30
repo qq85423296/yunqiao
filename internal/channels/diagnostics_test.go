@@ -80,6 +80,30 @@ func TestDiagnosticPendingIdempotencyAndMissingExternalStage(t *testing.T) {
 	}
 }
 
+func TestDiagnosticRelayEvidenceBeforeLeaseKeepsTaskPending(t *testing.T) {
+	store, now := newTestStore(t)
+	if err := store.CreateTask(testTask("diag-relay-first", *now)); err != nil {
+		t.Fatal(err)
+	}
+	result := syncmodel.DiagnosticResult{
+		TaskID: "diag-relay-first", ChannelID: "ch-one",
+		Checks: []syncmodel.Check{testCheck(3, "relay:relay-one", "frps_admin", CheckFail, *now)},
+	}
+	if accepted, err := store.RecordResult(result); err != nil || !accepted {
+		t.Fatalf("relay evidence accepted=%t err=%v", accepted, err)
+	}
+	pending, err := store.ListPending("dev-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].TaskID != "diag-relay-first" || pending[0].Status != TaskQueued {
+		t.Fatalf("relay evidence hid the unleased agent task: %+v", pending)
+	}
+	if _, err := store.LeaseTask("diag-relay-first", "boot-a", time.Minute); err != nil {
+		t.Fatalf("agent could not lease after relay evidence: %v", err)
+	}
+}
+
 func TestDiagnosticLateResultCannotOverwriteConclusion(t *testing.T) {
 	store, now := newTestStore(t)
 	task := testTask("diag-late", *now)

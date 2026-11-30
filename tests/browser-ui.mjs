@@ -16,7 +16,7 @@ const requests = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 const device = () => ({
-  device_id: 'dev_test', name: '测试 NAS', platform: 'linux', arch: 'amd64', management_status: 'online',
+  device_id: 'dev_test', name: '测试 NAS', platform: 'linux', arch: 'amd64', management_state: 'online',
   relay_instance: { relay_instance_id: 'relay_test', bind_port: 37100, vhost_http_port: 37200, engine_state: 'not_started', remote_port_range: { start: 37300, end: 37309 } },
   desired_revision: 3, observed_revision: 2, created_at: '2026-11-25T06:00:00Z',
 });
@@ -279,7 +279,7 @@ try {
   await setValue('#setup-password', 'x');
   await setValue('#setup-password-confirm', 'x');
   await click('#login-submit');
-  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.journey-track')`);
+  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.health-strip')`);
   await check('首次设置后自动登录', `!document.querySelector('#setup-password')`);
   await click('[data-action="logout"]');
   await waitFor(`document.querySelector('#admin-password')`);
@@ -289,11 +289,11 @@ try {
   await check('错误密码返回 401 且不进入控制台', `!document.querySelector('#login-error').hidden && document.querySelector('#app-shell').hidden`);
   await setValue('#admin-password', 'x');
   await click('#login-submit');
-  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.journey-track')`);
+  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.health-strip')`);
   await check('管理中心运行状态使用中文', `document.querySelector('#health-label').innerText.includes('未启动')`);
   await check('Admin token 仅写入 sessionStorage', `sessionStorage.getItem('yunqiao.manager.admin-token') === 'test-admin-token' && localStorage.getItem('yunqiao.manager.admin-token') === null`);
-  await check('概览五段行程与真实配置 URL', `document.querySelectorAll('.journey-node').length === 5 && document.body.innerText.includes('app.test:37200')`);
-  await check('无外部探测明确未验证', `document.querySelector('.journey-node:last-child').innerText.includes('app.test') && document.querySelector('.journey-evidence').innerText.includes('外部探测')`);
+  await check('概览健康状态、设备侧栏与真实配置 URL', `document.querySelector('.health-strip') && document.querySelector('.dashboard-tunnels').innerText.includes('app.test:37200') && document.body.innerText.includes('设备状态') && document.body.innerText.includes('最近操作')`);
+  await check('无外部探测明确未验证', `document.querySelector('.dashboard-tunnels').innerText.includes('app.test') && document.querySelector('.dashboard-tunnels').innerText.includes('未外部验证')`);
   await check('1440 概览无横向溢出', `document.documentElement.scrollWidth <= innerWidth`);
   await check('1440 概览表格无内部横向滚动', `(() => { const wrap = document.querySelector('.dashboard-tunnels .table-wrap'); return wrap && wrap.scrollWidth <= wrap.clientWidth + 1; })()`);
   await shot('manager-dashboard-1440.png');
@@ -320,8 +320,13 @@ try {
   await click('#dialog-content [data-action="close-dialog"]');
   await check('关闭后秘密 DOM 被清除', `!document.body.innerText.includes('test-only-secret')`);
 
+  fixture.devices.push({ ...device(), device_id: 'dev_alt', name: '备用设备', management_state: 'offline', relay_instance: { ...device().relay_instance, relay_instance_id: 'relay_alt', vhost_http_port: 37201 } });
   fixture.devices.push({ ...device(), device_id: 'dev_revoked', name: '已撤销设备', status: 'revoked', revoked: true, relay_instance: { ...device().relay_instance, engine_state: 'stopped' } });
+  await click('[data-action="refresh-devices"]');
+  await waitFor(`document.querySelector('#main-content').innerText.includes('备用设备')`);
+  await check('备用设备 offline 不误报管理在线', `document.querySelector('#main-content').innerText.includes('备用设备') && document.querySelector('#main-content').innerText.includes('管理离线')`);
   await click('[data-action="new-tunnel"]');
+  await check('新建通道在弹窗中打开', `document.querySelector('#task-dialog').open && document.querySelector('#task-dialog #tunnel-form') && !document.querySelector('#create-tunnel-panel')`);
   await check('新建通道不显示已撤销设备', `!document.querySelector('#tunnel-device').innerText.includes('dev_revoked') && document.querySelector('#tunnel-device').innerText.includes('dev_test')`);
   await check('访问通道页面不显示顶部说明', `!document.querySelector('.page-heading p')`);
   await setValue('#tunnel-name', '新建测试服务');
@@ -334,23 +339,28 @@ try {
   fixture.tunnelError = true;
   await click('#create-tunnel-submit');
   await waitFor(`document.querySelector('#tunnel-form-error')?.innerText.includes('custom_domain_conflict')`);
-  await check('通道创建 HTTP 错误不伪装成功且可重试', `!document.querySelector('#create-tunnel-submit').disabled && document.querySelector('#create-tunnel-submit').innerText.includes('创建访问通道') && document.querySelector('#tunnel-form')`);
+  await check('通道创建 HTTP 错误不伪装成功且可重试', `document.querySelector('#task-dialog').open && !document.querySelector('#create-tunnel-submit').disabled && document.querySelector('#create-tunnel-submit').innerText.includes('创建访问通道') && document.querySelector('#task-dialog #tunnel-form')`);
   fixture.tunnelError = false;
   await click('#create-tunnel-submit');
-  await waitFor(`document.querySelector('#app-shell').innerText.includes('新建测试服务') && !document.querySelector('#tunnel-form')`);
+  await waitFor(`document.querySelector('#app-shell').innerText.includes('新建测试服务') && !document.querySelector('#task-dialog').open`);
+  await check('新建成功后页面层提示可见', `document.querySelector('#toast-region').innerText.includes('访问通道已创建') && !document.querySelector('#task-dialog .dialog-toast-region .toast')`);
   const tunnelPost = requests.find((item) => item.path === '/api/v1/tunnels' && !fixture.tunnelError && item.body.name === '新建测试服务');
   results.push({ name: '通道 POST 使用正式五字段并规范化域名', pass: !!tunnelPost && JSON.stringify(Object.keys(tunnelPost.body).sort()) === JSON.stringify(['custom_domain','device_id','local_ip','local_port','name']) && tunnelPost.body.custom_domain === 'new.example.com' && tunnelPost.body.local_port === 8096, value: tunnelPost ? { fields: Object.keys(tunnelPost.body).sort(), custom_domain: tunnelPost.body.custom_domain, local_port: tunnelPost.body.local_port } : null });
   await check('创建后公网 URL 使用实例 vhost 端口且未验证', `document.querySelector('#main-content').innerText.includes('new.example.com:37200') && document.querySelector('#main-content').innerText.includes('未外部验证')`);
   await check('通道列表使用紧凑单行且操作完整', `document.querySelector('.tunnel-table') && !document.querySelector('.tunnel-item') && document.querySelectorAll('[data-action="edit-tunnel"]').length >= 1 && document.querySelectorAll('[data-action="delete-tunnel"]').length >= 1`);
   await click('[data-action="new-tunnel"]');
+  await check('新建通道在弹窗中打开', `document.querySelector('#task-dialog').open && document.querySelector('#task-dialog #tunnel-form') && !document.querySelector('#create-tunnel-panel')`);
   await check('添加和编辑表单使用左右分区', `document.querySelector('.tunnel-form-split .tunnel-public-zone') && document.querySelector('.tunnel-form-split .tunnel-local-zone')`);
   await shot('manager-tunnel-form-1440.png');
+  await setValue('#custom-domain', 'device-switch.example.com');
+  await evaluate(`(() => { const select = document.querySelector('#tunnel-device'); select.value = 'dev_alt'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await check('弹窗切换设备后刷新公网预览', `document.querySelector('#public-preview').innerText.includes('device-switch.example.com:37201')`);
   await setValue('#tunnel-name', 'IP 端口测试服务');
   await setValue('#local-port', '8097');
   await setValue('#custom-domain', '203.0.113.10:37001');
-  results.push({ name: 'IP 加显式端口实时预览', ...(await evaluate(`(() => { const text = document.querySelector('#custom-domain').parentElement.innerText; return { pass: text.includes('http://203.0.113.10:37001'), value: text }; })()`)) });
+  results.push({ name: 'IP 加显式端口实时预览', ...(await evaluate(`(() => { const text = document.querySelector('#tunnel-form').innerText; return { pass: text.includes('http://203.0.113.10:37001'), value: text }; })()`)) });
   await click('#create-tunnel-submit');
-  await waitFor(`!document.querySelector('#tunnel-form') && document.querySelector('#main-content').innerText.includes('IP 端口测试服务')`);
+  await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('IP 端口测试服务')`);
   const ipPortPost = requests.filter((item) => item.path === '/api/v1/tunnels' && item.body.name === 'IP 端口测试服务').at(-1);
   results.push({ name: 'IP 加显式端口保留在正式 POST', pass: ipPortPost?.body.custom_domain === '203.0.113.10:37001', value: ipPortPost?.body || null });
   await check('IP 端口通道保留自定义公网端口', `document.querySelector('#main-content').innerText.includes('203.0.113.10:37001')`);
@@ -360,7 +370,8 @@ try {
   await setValue('#local-port', '8098');
   await setValue('#custom-domain', '203.0.113.10:37002');
   await click('#create-tunnel-submit');
-  await waitFor(`!document.querySelector('#tunnel-form')`);
+  await waitFor(`!document.querySelector('#task-dialog').open`);
+  await check('编辑成功后页面层提示可见', `document.querySelector('#toast-region').innerText.includes('访问通道已更新') && !document.querySelector('#task-dialog .dialog-toast-region .toast')`);
   const editPost = requests.find((item) => item.path === `/api/v1/tunnels/${editID}` && item.method === 'PUT');
   results.push({ name: '编辑通道通过 PUT 更新配置', pass: editPost?.body.local_port === 8098 && editPost?.body.custom_domain === '203.0.113.10:37002', value: editPost || null });
   await evaluate(`window.confirm = () => true`);
@@ -402,8 +413,9 @@ try {
 
   await click('[data-route="settings"]');
   await check('设置页只显示操作按钮', `document.querySelector('[data-action="refresh-health"]') && document.querySelector('[data-action="toggle-theme"]') && document.querySelector('[data-action="logout"]') && !document.querySelector('#main-content').innerText.includes('界面偏好') && !document.querySelector('#main-content').innerText.includes('验证边界') && !document.querySelector('#main-content').innerText.includes('官方 frp 引擎')`);
+  await check('manager 默认使用深色石墨主题', `document.documentElement.dataset.theme === 'dark'`);
   await click('#theme-toggle');
-  await check('manager 深色主题生效且只保存主题偏好', `document.documentElement.dataset.theme === 'dark' && Object.keys(localStorage).every(key => key === 'yunqiao-theme')`);
+  await check('manager 浅色主题切换生效且只保存主题偏好', `document.documentElement.dataset.theme === 'light' && Object.keys(localStorage).every(key => key === 'yunqiao-theme')`);
   await check('深色设置主题按钮文字不竖排', `document.querySelector('[data-action="toggle-theme"]').getBoundingClientRect().height < 45`);
   await shot('manager-settings-dark-1440.png');
   await click('#theme-toggle');
@@ -480,8 +492,9 @@ try {
   await check('连接端复制提示位于当前弹窗上层', `document.querySelector('#rebind-dialog .dialog-toast-region .toast')?.innerText.includes('已复制部署命令') && !document.querySelector('#toast-region')?.innerText.includes('已复制部署命令')`);
   await shot('connector-help-1440.png');
   await click('#rebind-dialog [data-action="close-rebind"]');
+  const connectorThemeBefore = await evaluate(`document.documentElement.dataset.theme || 'light'`);
   await click('#theme-toggle');
-  await check('connector 主题切换生效', `document.documentElement.dataset.theme === 'dark' && Object.keys(localStorage).every(key => key === 'yunqiao-theme')`);
+  await check('connector 主题切换生效', `document.documentElement.dataset.theme !== '${connectorThemeBefore}' && Object.keys(localStorage).every(key => key === 'yunqiao-theme')`);
   await click('#theme-toggle');
   for (const width of [768, 390]) {
     await viewport(width, width === 390 ? 844 : 1024);

@@ -303,7 +303,7 @@ func (s *Store) RecordResult(result syncmodel.DiagnosticResult) (bool, error) {
 		if accepted && !late {
 			if _, err := conn.ExecContext(context.Background(), `
 				UPDATE diagnostic_tasks SET status = 'running', updated_at = ?
-				WHERE task_id = ? AND status IN ('queued', 'leased')`,
+				WHERE task_id = ? AND status = 'leased'`,
 				timeNanos(now), task.TaskID,
 			); err != nil {
 				return err

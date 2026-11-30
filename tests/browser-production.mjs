@@ -184,6 +184,10 @@ try {
   await click('#login-submit');
   await waitFor(`!document.querySelector('#app-shell').hidden`);
   await check('真实密码错误拒绝且正确密码登录', `!document.querySelector('#app-shell').hidden`);
+  await check('真实管理中心默认深色石墨主题', `document.documentElement.dataset.theme === 'dark'`);
+  await click('[data-route="devices"]');
+  await waitFor(`document.querySelector('.device-table')`);
+  await check('真实 management_state 在线显示管理在线', `document.querySelector('#main-content').innerText.includes('管理在线')`);
   await check('管理中心设备在通道之前且无独立诊断菜单', `document.querySelectorAll('.nav-item').length === 4 && document.querySelectorAll('.nav-item')[1].dataset.route === 'devices' && !document.querySelector('[data-route="diagnostics"]')`);
   await click('[data-route="settings"]');
   await check('设置页仅显示真实操作按钮', `document.querySelector('[data-action="refresh-health"]') && document.querySelector('[data-action="toggle-theme"]') && document.querySelector('[data-action="logout"]') && !document.body.innerText.includes('界面偏好')`);
@@ -198,11 +202,13 @@ try {
 
   await click('[data-route="tunnels"]');
   await click('[data-action="new-tunnel"]');
+  await check('真实新建通道在弹窗中打开', `document.querySelector('#task-dialog').open && document.querySelector('#task-dialog #tunnel-form')`);
   await setValue('#tunnel-name', '正式后端服务');
   await setValue('#local-port', '8080');
   await setValue('#custom-domain', 'production.test');
   await click('#create-tunnel-submit');
-  await waitFor(`document.body.innerText.includes('production.test')`);
+  await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('production.test')`);
+  await check('真实创建成功提示在页面层显示', `document.querySelector('#toast-region').innerText.includes('访问通道已创建')`);
   await sleep(400);
   await check('真实 HTTP 通道已创建', `document.body.innerText.includes('production.test')`);
   const tunnels = await getJSON(`${managerURL}/api/v1/tunnels`, { headers: { Authorization: `Bearer ${adminToken}` } });
@@ -216,6 +222,8 @@ try {
   await check('真实状态监测弹窗已打开', `document.querySelector('#task-dialog').open && document.querySelector('#dialog-content').innerText.includes('状态监测')`);
   await click('[data-action="run-diagnostic"]');
   await waitFor(`document.querySelectorAll('.stage').length === 5`);
+  await waitFor(`document.querySelector('.stage:first-child .stage-evidence')?.innerText.includes('local_service_tcp')`, 20000);
+  await check('真实诊断展示嵌套证据与采集来源', `document.querySelector('.stage:first-child').innerText.includes('local_service_tcp') && !document.querySelector('.stage:first-child').innerText.includes('未提供证据')`);
   await check('真实诊断弹窗包含五段结果且不伪造外部验证', `document.querySelector('#dialog-content').innerText.includes('本地服务') && document.querySelector('#dialog-content').innerText.includes('公网入口') && document.querySelector('.stage:last-child').innerText.includes('未验证')`);
   await shot('manager-production-diagnostics.png');
 
