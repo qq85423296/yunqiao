@@ -30,10 +30,11 @@ command -v python3 >/dev/null 2>&1 || { printf 'python3 is required\n' >&2; exit
 command -v curl >/dev/null 2>&1 || { printf 'curl is required\n' >&2; exit 2; }
 
 API_ROOT="https://api.github.com/repos/${REPO}"
+GITEE_API_ROOT="https://gitee.com/api/v5/repos/${GITEE_REPO}"
 
 http_get() {
-    curl --http1.1 -fsSL --connect-timeout 15 --max-time 180 \
-        --retry 3 --retry-delay 2 --retry-all-errors "$@"
+    curl --http1.1 -fsSL --connect-timeout 8 --max-time 30 \
+        --retry 1 --retry-delay 2 --retry-all-errors "$@"
 }
 
 ask() {
@@ -120,13 +121,25 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+printf '正在查询最新版本（Gitee 优先）…\n'
 if [ -n "$PINNED_VERSION" ]; then
-    RELEASE_URL="$API_ROOT/releases/tags/$PINNED_VERSION"
+    RELEASE_SUFFIX="releases/tags/$PINNED_VERSION"
 else
-    RELEASE_URL="$API_ROOT/releases/latest"
+    RELEASE_SUFFIX="releases/latest"
 fi
-http_get -H 'Accept: application/vnd.github+json' -H 'User-Agent: yunqiao-installer' \
-    "$RELEASE_URL" -o "$TMP/release.json"
+release_found=0
+for RELEASE_URL in "$GITEE_API_ROOT/$RELEASE_SUFFIX" "$API_ROOT/$RELEASE_SUFFIX"; do
+    if http_get -H 'Accept: application/json' -H 'User-Agent: yunqiao-installer' \
+        "$RELEASE_URL" -o "$TMP/release.json" 2>/dev/null && \
+        python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x.get("tag_name")' "$TMP/release.json" 2>/dev/null; then
+        release_found=1
+        break
+    fi
+done
+if [ "$release_found" != 1 ]; then
+    printf '无法查询 Release：Gitee 与 GitHub 均不可用。请检查网络后重试。\n' >&2
+    exit 1
+fi
 
 LATEST_TAG=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["tag_name"])' "$TMP/release.json")
 PACKAGE="yunqiao-manager-linux-${ARCH}.tar.gz"
@@ -189,7 +202,7 @@ import json, sys
 release = json.load(open(sys.argv[1], encoding='utf-8'))
 for asset in release.get('assets', []):
     if asset.get('name') == sys.argv[2]:
-        print(asset['id'])
+        print(asset.get('id') or '')
         break
 PY
 )
@@ -207,11 +220,17 @@ import json, sys
 release = json.load(open(sys.argv[1], encoding='utf-8'))
 for asset in release.get('assets', []):
     if asset.get('name') == 'SHA256SUMS':
-        print(asset['id'])
+        print(asset.get('id') or '')
         break
 PY
 )
-if [ -z "$asset_id" ] || [ -z "$sums_id" ]; then
+if ! python3 - "$TMP/release.json" "$PACKAGE" <<'PY'
+import json, sys
+release = json.load(open(sys.argv[1], encoding='utf-8'))
+names = {asset.get('name') for asset in release.get('assets', [])}
+sys.exit(0 if sys.argv[2] in names and 'SHA256SUMS' in names else 1)
+PY
+then
     printf 'Release %s 缺少 %s 或 SHA256SUMS，拒绝安装。\n' "$LATEST_TAG" "$PACKAGE" >&2
     exit 1
 fi
@@ -224,6 +243,7 @@ else
         "https://gitee.com/$GITEE_REPO/releases/download/$LATEST_TAG/SHA256SUMS" \
         "$API_ROOT/releases/assets/$sums_id" \
         "https://github.com/$REPO/releases/download/$LATEST_TAG/SHA256SUMS"; do
+        case "$src" in */releases/assets/) continue ;; esac
         curl --http1.1 -fsSL --connect-timeout 10 --max-time 60 \
             -H 'User-Agent: yunqiao-installer' -H 'Accept: application/octet-stream' \
             "$src" -o "$TMP/SHA256SUMS" 2>/dev/null && EXPECTED=$(awk -v name="$PACKAGE" '$2 == name {print $1}' "$TMP/SHA256SUMS" 2>/dev/null) && [ -n "$EXPECTED" ] && break || true
@@ -258,7 +278,7 @@ download_sources() {
     printf 'https://ghproxy.com/%s\n' "$GH_DIRECT"
     printf 'https://gh-proxy.com/%s\n' "$GH_DIRECT"
     printf 'https://ghfast.top/%s\n' "$GH_DIRECT"
-    printf '%s\n' "$API_ROOT/releases/assets/$asset_id"
+    if [ -n "$asset_id" ]; then printf '%s\n' "$API_ROOT/releases/assets/$asset_id"; fi
 }
 
 if [ ! -f "$PACKAGE_PATH" ]; then
