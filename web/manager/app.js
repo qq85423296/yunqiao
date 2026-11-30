@@ -253,7 +253,7 @@
     if (state.healthLoading) return { tone: "", text: "正在读取 health" };
     if (state.healthError) return { tone: "error", text: "health 读取失败 · 未验证" };
     if (!state.health) return { tone: "warning", text: "health 未读取 · 未验证" };
-    const engine = get(state.health, "engineState", "engine_state") || "引擎未上报";
+    const engine = statusText(get(state.health, "engineState", "engine_state") || "引擎未上报");
     return { tone: "warning", text: `API 已响应 · ${engine} · 未外部验证` };
   }
 
@@ -265,7 +265,7 @@
     else if (state.healthError) target.innerHTML = `<strong>健康接口暂不可达</strong><p>${escapeHtml(errorDetails(state.healthError).message)}</p>`;
     else if (state.health) {
       const role = valueOrMissing(get(state.health, "role"));
-      const engine = valueOrMissing(get(state.health, "engineState", "engine_state"));
+      const engine = statusText(get(state.health, "engineState", "engine_state"));
       target.innerHTML = `<strong>GET /api/health 已响应</strong><p>角色 ${escapeHtml(role)} · 引擎 ${escapeHtml(engine)}。此响应不证明任何公网通道可用。</p>`;
     } else target.innerHTML = "<strong>尚未读取健康状态</strong><p>登录后仍会分别校验管理员权限。</p>";
   }
@@ -390,6 +390,27 @@
     return `<span class="status-pill ${tone}">${icon(iconName)}${escapeHtml(label)}</span>`;
   }
 
+  function statusText(value) {
+    const labels = {
+      running: "运行中", not_started: "未启动", starting: "启动中", stopped: "已停止",
+      failed: "失败", degraded: "异常", online: "在线", offline: "离线",
+      active: "正常", revoked: "已撤销", removed: "已删除", desired: "待下发",
+      observed_healthy: "已生效且健康", apply_failed: "应用失败", idle: "空闲",
+      unverified: "未外部验证", not_run: "未执行", pass: "已通过", fail: "失败",
+      pending: "等待中", unknown: "未知",
+    };
+    return labels[String(value || "").toLowerCase()] || valueOrMissing(value);
+  }
+
+  function activeDevices() {
+    return state.devices.filter((device) => {
+      const status = String(get(device, "status") || "").toLowerCase();
+      const revoked = boolValue(get(device, "revoked", "control_revoked", "controlRevoked")) || ["revoked", "removed"].includes(status);
+      const disabled = boolValue(get(device, "start_disabled", "startDisabled"));
+      return !revoked && !disabled && (!status || status === "active" || status === "online");
+    });
+  }
+
   function managementStatus(device) {
     if (["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase()) || boolValue(get(device, "revoked"))) return statusPill("neutral", "已撤销", "stop");
     const raw = String(get(device, "management_status", "managementStatus", "status") || "").toLowerCase();
@@ -468,7 +489,7 @@
     return [
       { name: "本地服务", detail: `${valueOrMissing(get(tunnel, "local_ip", "localIP"))}:${valueOrMissing(get(tunnel, "local_port", "localPort"))}`, icon: "device", tone: tone(localStatus), label: localStatus || "未验证" },
       { name: "本地连接器", detail: valueOrMissing(get(device, "name")), icon: "route", tone: tone(management), label: management || "状态未上报" },
-      { name: "专属实例", detail: valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")), icon: "server", tone: tone(engine), label: engine || "引擎未上报" },
+      { name: "专属实例", detail: valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")), icon: "server", tone: tone(engine), label: statusText(engine) },
       { name: "通道注册", detail: "HTTP", icon: "tunnels", tone: tone(registration), label: registration || "注册未上报" },
       { name: "公网入口", detail: publicUrlFor(tunnel) || "地址未完整", icon: "external", tone: externalVerified ? "complete" : (get(probe, "reachable") === false || ["failed", "error", "unreachable", "timeout"].includes(externalStatus) ? "error" : "pending"), label: externalVerified ? "外部已验证" : (externalStatus || "未外部验证") },
     ];
@@ -597,10 +618,11 @@
     if (!state.showTunnelForm) return "";
     const draft = state.tunnelDraft;
     const editing = Boolean(state.editingTunnelId);
-    if (!draft.device_id && state.devices.length) draft.device_id = deviceId(state.devices[0]);
+    const selectableDevices = editing ? state.devices : activeDevices();
+    if (!draft.device_id && selectableDevices.length) draft.device_id = deviceId(selectableDevices[0]);
     const preview = tunnelPreview();
     return `<section class="panel section-gap" id="create-tunnel-panel"><div class="panel-header"><div><h2>${editing ? "编辑 HTTP 访问通道" : "新建 HTTP 访问通道"}</h2><p>${editing ? "PUT /api/v1/tunnels/{channel_id} · 保存后重新下发" : "POST /api/v1/tunnels · 创建不代表公网可达"}</p></div><button class="icon-button" data-action="cancel-tunnel" aria-label="关闭创建表单">${icon("close")}</button></div><form id="tunnel-form" novalidate><div class="panel-body"><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>只提交正式契约字段</strong><p>device_id、name、local_ip、local_port、custom_domain。支持域名、IP 或 IP:端口；未指定端口时使用所属实例的 vhost_http_port。</p></div></div>
-      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="128" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div><div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口就是该设备 frps 的 vhost 监听端口；未填端口时使用分配端口。预览：<span class="code-value" id="public-preview">${escapeHtml(preview)}</span></p>${fieldError("custom_domain")}</div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !state.devices.length ? "disabled" : ""}><option value="">请选择设备</option>${state.devices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${state.devices.length ? "" : '<p class="field-help">没有可选设备。请先生成绑定材料并完成连接端绑定。</p>'}${fieldError("device_id")}</div><div class="field"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" inputmode="decimal" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" step="1" value="${escapeHtml(draft.local_port)}" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div></aside></div></div></div>
+      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="128" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div><div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口就是该设备 frps 的 vhost 监听端口；未填端口时使用分配端口。预览：<span class="code-value" id="public-preview">${escapeHtml(preview)}</span></p>${fieldError("custom_domain")}</div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" inputmode="decimal" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" step="1" value="${escapeHtml(draft.local_port)}" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div></aside></div></div></div>
       ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form></section>`;
   }
 
@@ -761,12 +783,18 @@
       const request = editing
         ? { method: "PUT", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } }
         : { method: "POST", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } };
-      await apiRequest(editing ? `/api/v1/tunnels/${encodeURIComponent(state.editingTunnelId)}` : "/api/v1/tunnels", request);
+      const response = await apiRequest(editing ? `/api/v1/tunnels/${encodeURIComponent(state.editingTunnelId)}` : "/api/v1/tunnels", request);
+      if (editing) {
+        state.tunnels = state.tunnels.map((item) => tunnelId(item) === state.editingTunnelId ? { ...item, ...draft, local_port: Number(draft.local_port), enabled: true } : item);
+      } else if (response?.channel) {
+        state.tunnels = [...state.tunnels, response.channel];
+      }
       state.showTunnelForm = false;
       state.editingTunnelId = null;
       state.tunnelDraft = { device_id: draft.device_id, name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" };
       state.notice = { tone: "success", title: editing ? "访问通道修改已保存" : "访问通道创建请求已成功", message: "后端已接受配置。公网 HTTP 入口仍需外部探测，当前不能据此宣称可用。" };
       showToast(editing ? "访问通道已更新" : "访问通道已创建", "配置成功与公网可达是两件事。" );
+      render();
       await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
       render();
       document.querySelector("#tunnel-search")?.focus();
@@ -799,6 +827,8 @@
         state.editingTunnelId = null;
       }
       showToast("访问通道已删除", "配置已从管理中心删除，是否已同步以设备实际生效状态为准。" );
+      state.tunnels = state.tunnels.filter((item) => tunnelId(item) !== id);
+      render();
       await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
       render();
     } catch (error) {
@@ -854,7 +884,7 @@
         ["设备", valueOrMissing(get(device, "name"))],
         ["管理状态", valueOrMissing(get(device, "management_state", "managementState", "management_status", "managementStatus"))],
         ["专属实例", valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id"))],
-        ["实例状态", valueOrMissing(get(relay, "engine_state", "engineState"))],
+        ["实例状态", statusText(get(relay, "engine_state", "engineState"))],
         ["配置要求 / 实际", `${valueOrMissing(desired)} / ${valueOrMissing(observed)}`],
         ["bind / HTTP", `${valueOrMissing(get(relay, "bind_port", "bindPort"))} / ${valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort"))}`],
         ["最近管理连接", formatDate(get(device, "last_management_at", "lastManagementAt"))],
@@ -913,6 +943,11 @@
       closeTaskDialog();
       state.notice = { tone: "success", title: "设备撤销请求已被后端接受", message: "设备与实例状态正在从 API 重新读取；页面没有自行推断数据面已停止。" };
       showToast("撤销请求已接受", "正在重新读取设备与审计状态。" );
+      state.devices = state.devices.map((item) => deviceId(item) === deviceId(model.device)
+        ? { ...item, status: "revoked", management_status: "revoked", revoked: true,
+          relay_instance: { ...relayFor(item), engine_state: "stopped" } }
+        : item);
+      render();
       await Promise.all([loadResource("devices"), loadResource("tunnels"), loadResource("audit")]);
     } catch (error) {
       if (error.code === "aborted" || !state.dialog) return;

@@ -186,4 +186,16 @@ func TestHTTPCreateSameHostOnDifferentPublicPorts(t *testing.T) {
 			t.Fatalf("create public port %d: status=%d body=%s", publicPort, recorder.Code, recorder.Body.String())
 		}
 	}
+	if _, err := service.control.RevokeDevice(exchange.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	payload := fmt.Sprintf(`{"device_id":%q,"name":"revoked-device","type":"http","local_ip":"127.0.0.1","local_port":18080,"custom_domain":"203.0.113.10:37003"}`, exchange.DeviceID)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/tunnels", bytes.NewBufferString(payload))
+	request.Header.Set("Authorization", "Bearer test-admin")
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	service.Handler("test-admin").ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "设备已撤销") {
+		t.Fatalf("revoked device response = %d %s", recorder.Code, recorder.Body.String())
+	}
 }

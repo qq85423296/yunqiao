@@ -204,7 +204,7 @@ func (s *Service) handleTunnels(w http.ResponseWriter, r *http.Request, adminHas
 		}
 		device, exists := s.control.DeviceByID(input.DeviceID)
 		if !exists || device.Status != "active" || device.StartDisabled || device.ControlRevoked {
-			writeManagerJSON(w, http.StatusConflict, errorBody("device_unavailable", "an active device is required"))
+			writeManagerJSON(w, http.StatusConflict, errorBody("device_unavailable", "设备已撤销、已停用或不存在，请选择在线且未撤销的设备"))
 			return
 		}
 		input.ChannelID = "ch_" + randomManagerID(12)

@@ -290,6 +290,7 @@ try {
   await setValue('#admin-password', 'x');
   await click('#login-submit');
   await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.journey-track')`);
+  await check('管理中心运行状态使用中文', `document.querySelector('#health-label').innerText.includes('未启动')`);
   await check('Admin token 仅写入 sessionStorage', `sessionStorage.getItem('yunqiao.manager.admin-token') === 'test-admin-token' && localStorage.getItem('yunqiao.manager.admin-token') === null`);
   await check('概览五段行程与真实配置 URL', `document.querySelectorAll('.journey-node').length === 5 && document.body.innerText.includes('app.test:37200')`);
   await check('无外部探测明确未验证', `document.querySelector('.journey-node:last-child').innerText.includes('app.test') && document.querySelector('.journey-evidence').innerText.includes('外部探测')`);
@@ -319,7 +320,9 @@ try {
   await click('#dialog-content [data-action="close-dialog"]');
   await check('关闭后秘密 DOM 被清除', `!document.body.innerText.includes('test-only-secret')`);
 
+  fixture.devices.push({ ...device(), device_id: 'dev_revoked', name: '已撤销设备', status: 'revoked', revoked: true, relay_instance: { ...device().relay_instance, engine_state: 'stopped' } });
   await click('[data-action="new-tunnel"]');
+  await check('新建通道不显示已撤销设备', `!document.querySelector('#tunnel-device').innerText.includes('dev_revoked') && document.querySelector('#tunnel-device').innerText.includes('dev_test')`);
   await check('访问通道页面不显示顶部说明', `!document.querySelector('.page-heading p')`);
   await setValue('#tunnel-name', '新建测试服务');
   await evaluate(`document.querySelector('#local-port').focus()`);
@@ -453,6 +456,7 @@ try {
   await waitFor(`document.querySelector('.manager-panel')`);
   await check('JSON 材料一键导入并绑定', `document.querySelector('.manager-panel').innerText.includes('http://json.test:37000')`);
   await check('连接端只显示管理地址、公网映射与状态', `document.querySelector('.manager-panel').innerText.includes('http://json.test:37000') && document.querySelector('.tunnel-list').innerText.includes('只读测试通道') && document.querySelector('.tunnel-list').innerText.includes('127.0.0.1:8080') && document.querySelector('.tunnel-list').innerText.includes('http://read.test:37200') && !document.querySelector('#main-content').innerText.includes('dev_connector') && !document.querySelector('#main-content').innerText.includes('relay_connector')`);
+  await check('连接端运行状态使用中文', `document.querySelector('.status-grid').innerText.includes('未启动') && !document.querySelector('.status-grid').innerText.includes('not_started')`);
   await check('连接端本地 API 经网关前缀调用', `(async () => { const r = await fetch('${base}/app/yunqiao-connector/api/status'); const j = await r.json(); return j.last_pair_path === '/app/yunqiao-connector/api/pair'; })()`);
   await check('连接端只读通道无通道编辑但允许管理中心编辑删除', `!document.querySelector('[data-action="new-tunnel"], [data-action="edit-tunnel"], [data-action="download-diagnostic"]') && document.querySelector('[data-action="unbind"]') && document.querySelector('[data-action="open-rebind"]')`);
   await shot('connector-bound-1440.png');

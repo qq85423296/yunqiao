@@ -106,6 +106,17 @@
   function statusPill(tone, label, iconName = "clock") {
     return `<span class="status-pill ${tone}">${icon(iconName)}${escapeHtml(label)}</span>`;
   }
+  function statusText(value) {
+    const labels = {
+      running: "运行中", not_started: "未启动", starting: "启动中", stopped: "已停止",
+      failed: "失败", degraded: "异常", online: "在线", offline: "离线",
+      active: "正常", revoked: "已撤销", removed: "已删除", desired: "待下发",
+      observed_healthy: "已生效且健康", apply_failed: "应用失败", idle: "空闲",
+      unverified: "未外部验证", not_run: "未执行", pass: "已通过", fail: "失败",
+      pending: "等待中", unknown: "未知",
+    };
+    return labels[String(value || "").toLowerCase()] || missing(value);
+  }
   function showToast(title, message = "", tone = "success") {
     const toast = document.createElement("div");
     toast.className = `toast ${tone}`;
@@ -274,7 +285,7 @@
     const managerURL = get(status, "manager_url", "managerUrl");
     const connected = get(status, "frpConnected", "frp_connected");
     const engine = get(status, "engineState", "engine_state");
-    return `<section class="stack">${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<section class="panel manager-panel"><div class="panel-header"><div><h1>管理中心</h1><p>连接状态与地址</p></div>${managementStatus(status)}</div><div class="panel-body"><div class="manager-address"><div><span class="field-help">管理地址</span><strong class="code-value">${escapeHtml(missing(managerURL))}</strong></div><div class="row-actions manager-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(managerURL || "")}" data-label="管理中心地址" ${managerURL ? "" : "disabled"}>复制</button><button class="button button-small" data-action="open-rebind">编辑连接</button><button class="button button-small button-danger" data-action="unbind">删除绑定</button></div></div><div class="status-grid"><div class="status-item"><dt>管理连接</dt><dd>${managementStatus(status)}</dd></div><div class="status-item"><dt>frp 连接</dt><dd>${connected === undefined ? "未提供" : (boolValue(connected) ? "已连接" : "未连接")}</dd></div><div class="status-item"><dt>引擎状态</dt><dd>${escapeHtml(missing(engine))}</dd></div></div></div></section><section class="panel"><div class="panel-header"><div><h2>公网通道</h2><p>管理中心添加的本地目标、映射后的公网地址和状态，仅读展示。</p></div></div>${renderTunnels(status)}</section></section>`;
+    return `<section class="stack">${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<section class="panel manager-panel"><div class="panel-header"><div><h1>管理中心</h1><p>连接状态与地址</p></div>${managementStatus(status)}</div><div class="panel-body"><div class="manager-address"><div><span class="field-help">管理地址</span><strong class="code-value">${escapeHtml(missing(managerURL))}</strong></div><div class="row-actions manager-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(managerURL || "")}" data-label="管理中心地址" ${managerURL ? "" : "disabled"}>复制</button><button class="button button-small" data-action="open-rebind">编辑连接</button><button class="button button-small button-danger" data-action="unbind">删除绑定</button></div></div><div class="status-grid"><div class="status-item"><dt>管理连接</dt><dd>${managementStatus(status)}</dd></div><div class="status-item"><dt>frp 连接</dt><dd>${connected === undefined ? "未提供" : (boolValue(connected) ? "已连接" : "未连接")}</dd></div><div class="status-item"><dt>引擎状态</dt><dd>${escapeHtml(statusText(engine))}</dd></div></div></div></section><section class="panel"><div class="panel-header"><div><h2>公网通道</h2><p>管理中心添加的本地目标、映射后的公网地址和状态，仅读展示。</p></div></div>${renderTunnels(status)}</section></section>`;
   }
 
   function render() {
