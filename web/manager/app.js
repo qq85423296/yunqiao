@@ -669,7 +669,7 @@
       const observed = get(device, "observed_revision", "observedRevision");
       const stale = desired !== undefined && observed !== undefined && Number(desired) !== Number(observed);
       const revoked = boolValue(get(device, "revoked")) || ["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase());
-      return `<tr><td><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(id || "设备 ID 未提供")} · ${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div></td><td>${managementStatus(device)}</td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong><small class="numeric">bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</small></div></td><td><div class="cell-stack"><strong class="numeric">要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong><small>${desired === undefined || observed === undefined ? "版本信息不完整" : (stale ? "等待实际生效" : "版本一致")}</small></div></td><td><div class="row-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销</button></div></td></tr>`;
+      return `<tr><td><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(id || "设备 ID 未提供")} · ${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div></td><td>${managementStatus(device)}</td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong><small class="numeric">bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</small></div></td><td><div class="cell-stack"><strong class="numeric">要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong><small>${desired === undefined || observed === undefined ? "版本信息不完整" : (stale ? "等待实际生效" : "版本一致")}</small></div></td><td><div class="row-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销</button>${revoked ? `<button class="button button-small button-danger" data-action="delete-device" data-id="${escapeHtml(id)}">${icon("close")}删除</button>` : ""}</div></td></tr>`;
     }).join("");
     const cards = state.devices.map((device) => {
       const id = deviceId(device);
@@ -677,7 +677,7 @@
       const desired = get(device, "desired_revision", "desiredRevision");
       const observed = get(device, "observed_revision", "observedRevision");
       const revoked = boolValue(get(device, "revoked")) || ["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase());
-      return `<article class="data-card"><div class="data-card-top"><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div>${managementStatus(device)}</div><div class="data-card-meta"><div><span>设备 ID</span><strong class="code-value">${escapeHtml(id || "未提供")}</strong></div><div><span>专属实例</span><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong></div><div><span>专属端口</span><strong>bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</strong></div><div><span>配置版本</span><strong>要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong></div></div><div class="data-card-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销设备</button></div></article>`;
+      return `<article class="data-card"><div class="data-card-top"><div class="cell-primary"><span class="service-icon">${icon("device")}</span><div><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small></div></div>${managementStatus(device)}</div><div class="data-card-meta"><div><span>设备 ID</span><strong class="code-value">${escapeHtml(id || "未提供")}</strong></div><div><span>专属实例</span><strong>${escapeHtml(valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")))}</strong></div><div><span>专属端口</span><strong>bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))} · HTTP ${escapeHtml(valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort")))}</strong></div><div><span>配置版本</span><strong>要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</strong></div></div><div class="data-card-actions"><button class="button button-small" data-action="device-status" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="revoke-device" data-id="${escapeHtml(id)}" ${revoked ? "disabled" : ""}>${icon("stop")}撤销设备</button>${revoked ? `<button class="button button-small button-danger" data-action="delete-device" data-id="${escapeHtml(id)}">${icon("close")}删除</button>` : ""}</div></article>`;
     }).join("");
     return `<div class="table-wrap desktop-data-table"><table class="device-table"><thead><tr><th>设备</th><th>管理状态</th><th>专属实例与端口</th><th>配置版本</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table></div><div class="mobile-data-list">${cards}</div>`;
   }
@@ -1026,6 +1026,20 @@
     }
   }
 
+  async function deleteDevice(id) {
+    try {
+      await apiRequest(`/api/v1/devices/${encodeURIComponent(id)}/delete`, { method: "DELETE" });
+      state.devices = state.devices.filter((item) => deviceId(item) !== id);
+      state.notice = { tone: "success", title: "设备已从记录中删除", message: "刷新后可确认后端状态。" };
+      showToast("设备已删除", "" );
+      render();
+      await Promise.all([loadResource("devices"), loadResource("audit")]);
+      render();
+    } catch (error) {
+      showToast("删除失败", errorDetails(error).message, "error");
+    }
+  }
+
   function diagnosticSettled(result) {
     const taskStatus = String(result?.status || result?.task?.status || "").toLowerCase();
     if (["succeeded", "failed", "timeout", "cancelled"].includes(taskStatus)) return true;
@@ -1121,6 +1135,13 @@
     else if (action === "revoke-device") {
       const device = state.devices.find((item) => deviceId(item) === button.dataset.id);
       if (device) openTaskDialog({ type: "revoke", device, loading: false, error: null }, "#revoke-confirm");
+    }
+    else if (action === "delete-device") {
+      const device = state.devices.find((item) => deviceId(item) === button.dataset.id);
+      if (!device) return;
+      const name = valueOrMissing(get(device, "name"));
+      if (!window.confirm(`确定删除设备"${name}"吗？该操作不可撤销。`)) return;
+      deleteDevice(button.dataset.id);
     }
     else if (action === "go-diagnostics") {
       const tunnel = state.tunnels.find((item) => tunnelId(item) === button.dataset.id) || currentTunnel();

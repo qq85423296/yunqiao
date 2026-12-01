@@ -3,6 +3,7 @@ package persist
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -107,6 +108,49 @@ func (s *Store) RevokeDevice(deviceID string, now time.Time, audit AuditEntry) (
 		return Device{}, err
 	}
 	return device, tx.Commit()
+}
+
+// DeleteDevice removes a revoked device and its relay allocation permanently.
+// It refuses to delete a device that is not revoked, and records an audit entry.
+func (s *Store) DeleteDevice(deviceID string, now time.Time, audit AuditEntry) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	row := tx.QueryRow(`SELECT `+deviceColumns+`
+		FROM devices d JOIN relay_allocations r ON r.device_id = d.device_id
+		WHERE d.device_id = ?`, deviceID)
+	device, err := scanDevice(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDeviceNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if device.Status != "revoked" || !device.ControlRevoked {
+		return fmt.Errorf("%w: device must be revoked before it can be deleted", ErrDeviceNotRevoked)
+	}
+	audit.Action = "device_delete"
+	audit.ObjectType = "device"
+	audit.ObjectID = deviceID
+	audit.DeviceID = deviceID
+	audit.RelayInstanceID = device.Relay.RelayInstanceID
+	audit.CreatedAt = now.UTC()
+	audit.Result = "success"
+	if err := appendAuditTx(tx, audit); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM relay_allocations WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM attempts WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM devices WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanDevice(row scanner) (Device, error) {

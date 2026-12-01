@@ -362,6 +362,20 @@ func (s *Service) handleDeviceRoute(w http.ResponseWriter, r *http.Request, admi
 		result.RelayInstance.EngineState = "stopped"
 		result.RelayInstance.DesiredState = "desired_stopped"
 		writeManagerJSON(w, http.StatusOK, result)
+	case action == "delete":
+		if r.Method != http.MethodDelete {
+			writeManagerJSON(w, http.StatusMethodNotAllowed, errorBody("method_not_allowed", "method not allowed"))
+			return
+		}
+		if !authorizeManagerAdmin(w, r, adminHash) {
+			return
+		}
+		if err := s.control.DeleteDevice(deviceID); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+		s.RequestReconcile()
+		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"deleted": true})
 	case action == "imports":
 		s.handleImportCreate(w, r, deviceID, adminHash)
 	case strings.HasPrefix(action, "imports/"):

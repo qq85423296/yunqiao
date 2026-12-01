@@ -107,3 +107,29 @@ func revocationResult(record deviceRecord) RevocationResult {
 		RevokedAt:        record.revokedAt,
 	}
 }
+
+// DeleteDevice removes a revoked device permanently. It refuses to delete a
+// device that has not been revoked.
+func (s *Service) DeleteDevice(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store != nil {
+		now := s.now().UTC()
+		if err := s.store.DeleteDevice(deviceID, now, persist.AuditEntry{}); errors.Is(err, persist.ErrDeviceNotFound) {
+			return &Error{Code: "device_not_found", Status: http.StatusNotFound, Message: "device was not found"}
+		} else if err != nil {
+			return internalError()
+		}
+		delete(s.devices, deviceID)
+		return nil
+	}
+	record, exists := s.devices[deviceID]
+	if !exists {
+		return &Error{Code: "device_not_found", Status: http.StatusNotFound, Message: "device was not found"}
+	}
+	if record.status != "revoked" || !record.controlRevoked {
+		return &Error{Code: "device_not_revoked", Status: http.StatusPreconditionFailed, Message: "device must be revoked before it can be deleted"}
+	}
+	delete(s.devices, deviceID)
+	return nil
+}

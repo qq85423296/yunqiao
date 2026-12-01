@@ -15,6 +15,7 @@ var (
 	ErrInvalidSecret      = errors.New("invalid enrollment secret")
 	ErrAllocatorExhausted = errors.New("allocator exhausted")
 	ErrDeviceNotFound     = errors.New("device not found")
+	ErrDeviceNotRevoked   = errors.New("device not revoked")
 )
 
 // CommitExchange verifies and consumes the enrollment, reserves an allocation,
