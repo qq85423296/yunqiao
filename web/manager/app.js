@@ -547,7 +547,7 @@
       const management = managementState(device);
       const revoked = boolValue(get(device, "revoked", "control_revoked", "controlRevoked")) || ["revoked", "removed"].includes(String(get(device, "status") || "").toLowerCase());
       const online = !revoked && ["online", "connected"].includes(management);
-      return `<div class="device-row"><div class="device-meta"><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small><div class="device-status"><span class="status-dot ${online ? "success" : "error"}"></span>${revoked ? "已撤销" : online ? "管理在线" : escapeHtml(statusText(management))} · ${escapeHtml(statusText(get(relay, "engine_state", "engineState")))}</div></div><button class="icon-button" data-action="device-status" data-id="${escapeHtml(deviceId(device))}" aria-label="状态监测" title="状态监测">${icon("pulse")}</button></div>`;
+      return `<div class="device-row"><div class="device-meta"><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(device, "platform")))} ${escapeHtml(valueOrMissing(get(device, "arch")))}</small><div class="device-status"><span class="status-dot ${online ? "success" : "error"}"></span>${revoked ? "已撤销" : online ? "管理在线" : escapeHtml(statusText(management))} · ${escapeHtml(statusText(get(relay, "engine_state", "engineState")))} · bind ${escapeHtml(valueOrMissing(get(relay, "bind_port", "bindPort")))}</div></div><button class="icon-button" data-action="device-status" data-id="${escapeHtml(deviceId(device))}" aria-label="状态监测" title="状态监测">${icon("pulse")}</button></div>`;
     }).join("") || `<div class="empty-state"><p>尚未绑定设备</p></div>`}</div></section>`;
   }
 
@@ -949,10 +949,13 @@
         ["专属实例", valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id"))],
         ["实例状态", statusText(get(relay, "engine_state", "engineState"))],
         ["配置要求 / 实际", `${valueOrMissing(desired)} / ${valueOrMissing(observed)}`],
-        ["bind / HTTP", `${valueOrMissing(get(relay, "bind_port", "bindPort"))} / ${valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort"))}`],
+        ["数据通道（bind）", valueOrMissing(get(relay, "bind_port", "bindPort"))],
+        ["公网入口（HTTP）", valueOrMissing(get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort"))],
         ["最近管理连接", formatDate(get(device, "last_management_at", "lastManagementAt"))],
       ];
-      const body = `<div class="alert-banner alert-info">${icon("pulse")}<div class="alert-body"><strong>设备状态监测</strong><p>仅展示设备 API 返回的真实状态；管理在线、实例运行与公网通道可用是不同概念。</p></div></div><dl class="review-list">${facts.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
+      const bindPort = get(relay, "bind_port", "bindPort");
+      const bindNote = bindPort ? `<div class="alert-banner" style="margin-top:14px">${icon("info")}<div class="alert-body"><strong>bind 端口 ${escapeHtml(String(bindPort))} 必须在云服务器放行</strong><p>frpc 通过此端口连接专属 frps 实例。如果安全组或防火墙未放行此端口，通道无法注册。</p></div></div>` : "";
+      const body = `<div class="alert-banner alert-info">${icon("pulse")}<div class="alert-body"><strong>设备状态监测</strong><p>仅展示设备 API 返回的真实状态；管理在线、实例运行与公网通道可用是不同概念。</p></div></div>${bindNote}<dl class="review-list">${facts.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
       dialogContent.innerHTML = '<div class="dialog-header"><h2 id="dialog-title">设备状态监测</h2><p>设备、管理连接与专属实例</p></div><div class="dialog-body">' + body + '</div><div class="dialog-footer"><button class="button" data-action="close-dialog">关闭</button></div>';
     } else if (model.type === "channelStatus") {
       const tunnel = model.tunnel;

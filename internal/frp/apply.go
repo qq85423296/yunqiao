@@ -312,6 +312,9 @@ func (a *Applier) waitHealthy(ctx context.Context, config AdminConfig, expectedN
 				return result, nil
 			}
 			lastReason = fmt.Sprintf("managed proxy set or online status does not match desired config; expected=%v actual=%v", expectedNames, proxyStatusSummary(actual))
+			if len(actual) == 0 && len(expected) > 0 {
+				lastReason += "; 当前注册代理数为0 → 最常见原因是 frpc 无法连接 bind 端口，请检查云服务器安全组或防火墙是否对 NAS 放行该端口；也检查 frpc 日志中 connect to server error"
+			}
 		} else if healthCtx.Err() == nil {
 			lastReason = err.Error()
 		}
