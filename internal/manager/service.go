@@ -89,9 +89,10 @@ type Service struct {
 	disableReconcile  bool
 	skipInitial       bool
 
-	externalProbeMu sync.RWMutex
-	externalProbes  map[string]ExternalProbe
-	externalClient  *http.Client
+	externalProbeMu         sync.RWMutex
+	externalProbes          map[string]ExternalProbe
+	externalProbeGeneration map[string]uint64
+	externalClient          *http.Client
 	monitorWG       sync.WaitGroup
 
 	syncMu sync.Mutex
@@ -241,7 +242,7 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 		wake: make(chan struct{}, 1), done: make(chan struct{}), syncCh: make(chan struct{}),
 		publicListeners: make(map[string]map[int]*publicListener), publicPrimary: make(map[string]int),
 		reconcileInterval: interval, monitorInterval: monitorInterval, disableReconcile: dependencies.DisableReconcile,
-		externalProbes: make(map[string]ExternalProbe), externalClient: newExternalProbeClient(),
+		externalProbes: make(map[string]ExternalProbe), externalProbeGeneration: make(map[string]uint64), externalClient: newExternalProbeClient(),
 		skipInitial: dependencies.SkipInitialRestore,
 	}
 	config.PluginAddr = pluginAddr

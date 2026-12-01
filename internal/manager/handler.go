@@ -340,6 +340,9 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 	if (r.Method == http.MethodPut || r.Method == http.MethodDelete) && action == "" {
 		s.clearExternalProbe(channelID)
 	}
+	if r.Method == http.MethodPost && action == "disable" {
+		s.clearExternalProbe(channelID)
+	}
 	envelope, err := s.BuildConfig(deviceID)
 	if err != nil {
 		writeManagerError(w, err)

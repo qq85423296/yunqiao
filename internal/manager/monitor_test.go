@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -180,7 +181,7 @@ func TestMonitorReadsCanonicalAndWireTraffic(t *testing.T) {
 	var response MonitorResponse
 	decodeMonitorResponse(t, recorder, &response)
 	if response.GeneratedAt.IsZero() || response.Totals.ChannelCount != 2 || response.Totals.VerifiedCount != 1 ||
-		response.Totals.TodayIn != 1304 || response.Totals.TodayOut != 465 || len(response.Channels) != 2 {
+		response.Totals.TodayIn == nil || *response.Totals.TodayIn != 1304 || response.Totals.TodayOut == nil || *response.Totals.TodayOut != 465 || len(response.Channels) != 2 {
 		t.Fatalf("monitor totals = %+v channels=%+v", response.Totals, response.Channels)
 	}
 	for _, channel := range response.Channels {
@@ -228,7 +229,7 @@ func TestMonitorUnavailableStatsAreNotFabricatedAsZero(t *testing.T) {
 			if channel.TrafficIn != nil || channel.TrafficOut != nil || channel.StatsAvailable || channel.StatsError == "" {
 				t.Fatalf("unavailable statistics were fabricated: %+v", channel)
 			}
-			if response.Totals.TodayIn != 0 || response.Totals.TodayOut != 0 {
+			if response.Totals.StatsAvailableCount != 0 || response.Totals.TodayIn != nil || response.Totals.TodayOut != nil {
 				t.Fatalf("unavailable traffic entered totals: %+v", response.Totals)
 			}
 			var raw struct {
@@ -286,6 +287,63 @@ func TestMonitorPeriodicExternalRecheck(t *testing.T) {
 	waitForInitialMonitorRecheck(environment.service)
 	environment.addChannel(t, "ch_periodic", "127.0.0.1", true)
 	waitForMonitorCondition(t, 3*time.Second, func() bool { return requests.Load() >= 1 }, "60-second monitor loop did not run with its test interval")
+}
+
+func TestDisableClearsExternalVerification(t *testing.T) {
+	environment := newMonitorTestEnvironment(t, nil,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }), false, 0)
+	channel := environment.addChannel(t, "ch_disable", "127.0.0.1", true)
+	if _, err := environment.service.VerifyTunnel(t.Context(), channel.ChannelID); err != nil {
+		t.Fatal(err)
+	}
+	disabled := performMonitorManagerRequest(t, environment.service, http.MethodPost, "/api/v1/tunnels/"+channel.ChannelID+"/disable", true)
+	if disabled.Code != http.StatusOK {
+		t.Fatalf("disable: status=%d body=%s", disabled.Code, disabled.Body.String())
+	}
+	response, err := environment.service.Monitor(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Channels) != 1 || response.Channels[0].Enabled {
+		t.Fatalf("disabled channel state = %+v", response.Channels)
+	}
+	if response.Channels[0].ExternalVerified != nil || response.Channels[0].ExternalProbe != nil || response.Totals.VerifiedCount != 0 {
+		t.Fatalf("disabled channel retained verified evidence: %+v totals=%+v", response.Channels[0], response.Totals)
+	}
+}
+
+type monitorRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f monitorRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func TestOlderProbeCannotOverwriteNewerResult(t *testing.T) {
+	environment := newMonitorTestEnvironment(t, nil, nil, false, 0)
+	channel := environment.addChannel(t, "ch_generation", "127.0.0.1", true)
+	var calls atomic.Int32
+	release := make(chan struct{})
+	environment.service.externalClient = &http.Client{Transport: monitorRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		call := calls.Add(1)
+		if call == 1 {
+			<-release
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(yunqiaoNotFoundHTML)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Header: make(http.Header)}, nil
+	})}
+	first := make(chan ExternalProbe, 1)
+	go func() {
+		probe, _ := environment.service.VerifyTunnel(t.Context(), channel.ChannelID)
+		first <- probe
+	}()
+	waitForMonitorCondition(t, time.Second, func() bool { return calls.Load() >= 1 }, "first probe did not start")
+	if _, err := environment.service.VerifyTunnel(t.Context(), channel.ChannelID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-first
+	_, cached := environment.service.externalEvidence(channel.ChannelID)
+	if cached == nil || !cached.Reachable {
+		t.Fatalf("older probe overwrote newer result: %+v", cached)
+	}
 }
 
 func newMonitorTestEnvironment(t *testing.T, adminHandler, publicHandler http.Handler, background bool, monitorInterval time.Duration) *monitorTestEnvironment {

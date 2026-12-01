@@ -47,10 +47,11 @@ type TunnelView struct {
 
 // MonitorTotals aggregates only channels whose frps traffic statistics are available.
 type MonitorTotals struct {
-	TodayIn       int64 `json:"today_in"`
-	TodayOut      int64 `json:"today_out"`
-	ChannelCount  int   `json:"channel_count"`
-	VerifiedCount int   `json:"verified_count"`
+	TodayIn             *int64 `json:"today_in"`
+	TodayOut            *int64 `json:"today_out"`
+	StatsAvailableCount int    `json:"stats_available_count"`
+	ChannelCount        int    `json:"channel_count"`
+	VerifiedCount       int    `json:"verified_count"`
 }
 
 // MonitorChannel combines desired identity with real frps and external HTTP evidence.
@@ -62,6 +63,7 @@ type MonitorChannel struct {
 	TrafficOut       *int64         `json:"traffic_out"`
 	ProxyRegistered  bool           `json:"proxy_registered"`
 	StatsAvailable   bool           `json:"stats_available"`
+	Enabled          bool           `json:"enabled"`
 	StatsError       string         `json:"stats_error,omitempty"`
 	ExternalVerified *bool          `json:"external_verified,omitempty"`
 	ExternalProbe    *ExternalProbe `json:"external_probe,omitempty"`
@@ -125,6 +127,7 @@ func (s *Service) Monitor(ctx context.Context) (MonitorResponse, error) {
 			ChannelID: item.ChannelID,
 			DeviceID:  item.DeviceID,
 			Name:      item.Name,
+			Enabled:   item.Enabled,
 		}
 		device, deviceExists := deviceByID[item.DeviceID]
 		stats, statsRequested := statsByDevice[item.DeviceID]
@@ -152,11 +155,18 @@ func (s *Service) Monitor(ctx context.Context) (MonitorResponse, error) {
 			result.TrafficOut = &trafficOut
 			result.ProxyRegistered = true
 			result.StatsAvailable = true
-			response.Totals.TodayIn += trafficIn
-			response.Totals.TodayOut += trafficOut
+			if response.Totals.TodayIn == nil {
+				zeroIn := int64(0)
+				zeroOut := int64(0)
+				response.Totals.TodayIn = &zeroIn
+				response.Totals.TodayOut = &zeroOut
+			}
+			*response.Totals.TodayIn += trafficIn
+			*response.Totals.TodayOut += trafficOut
+			response.Totals.StatsAvailableCount++
 		}
 		result.ExternalVerified, result.ExternalProbe = s.externalEvidence(item.ChannelID)
-		if result.ExternalVerified != nil && *result.ExternalVerified {
+		if result.Enabled && result.ExternalVerified != nil && *result.ExternalVerified {
 			response.Totals.VerifiedCount++
 		}
 		response.Channels = append(response.Channels, result)
@@ -210,17 +220,28 @@ func (s *Service) externalEvidence(channelID string) (*bool, *ExternalProbe) {
 	return &verified, &probe
 }
 
-func (s *Service) storeExternalProbe(channelID string, probe ExternalProbe) {
+func (s *Service) nextProbeGeneration(channelID string) uint64 {
 	s.externalProbeMu.Lock()
+	defer s.externalProbeMu.Unlock()
+	s.externalProbeGeneration[channelID]++
+	return s.externalProbeGeneration[channelID]
+}
+
+func (s *Service) storeExternalProbe(channelID string, probe ExternalProbe, generation uint64) {
+	s.externalProbeMu.Lock()
+	defer s.externalProbeMu.Unlock()
 	if s.externalProbes == nil {
 		s.externalProbes = make(map[string]ExternalProbe)
 	}
+	if s.externalProbeGeneration[channelID] != generation {
+		return
+	}
 	s.externalProbes[channelID] = probe
-	s.externalProbeMu.Unlock()
 }
 
 func (s *Service) clearExternalProbe(channelID string) {
 	s.externalProbeMu.Lock()
+	s.externalProbeGeneration[channelID]++
 	delete(s.externalProbes, channelID)
 	s.externalProbeMu.Unlock()
 }
@@ -241,6 +262,7 @@ func (s *Service) VerifyTunnel(ctx context.Context, channelID string) (ExternalP
 }
 
 func (s *Service) verifyChannel(ctx context.Context, channel channels.Channel) ExternalProbe {
+	generation := s.nextProbeGeneration(channel.ChannelID)
 	probe := ExternalProbe{Source: externalProbeSource}
 	publicURL, err := s.publicTunnelURL(channel)
 	if err != nil {
@@ -249,7 +271,7 @@ func (s *Service) verifyChannel(ctx context.Context, channel channels.Channel) E
 	} else {
 		probe = probeExternalHTTP(ctx, s.externalClient, publicURL)
 	}
-	s.storeExternalProbe(channel.ChannelID, probe)
+	s.storeExternalProbe(channel.ChannelID, probe, generation)
 	return probe
 }
 

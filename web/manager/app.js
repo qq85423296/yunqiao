@@ -43,6 +43,7 @@
     notice: null,
     monitor: null,
     monitorLoading: false,
+    monitorPromise: null,
     monitorError: null,
     monitorPollingStarted: false,
     selectedTunnelId: null,
@@ -380,17 +381,22 @@
   }
 
   async function loadMonitor() {
-    if (!state.token || state.monitorLoading) return;
+    if (!state.token) return;
+    if (state.monitorLoading) return state.monitorPromise;
     state.monitorLoading = true;
-    try {
-      state.monitor = await apiRequest("/api/v1/monitor");
-      state.monitorError = null;
-    } catch (error) {
-      state.monitorError = error;
-    } finally {
-      state.monitorLoading = false;
-      if (state.route === "dashboard") render();
-    }
+    state.monitorPromise = (async () => {
+      try {
+        state.monitor = await apiRequest("/api/v1/monitor");
+        state.monitorError = null;
+      } catch (error) {
+        state.monitorError = error;
+      } finally {
+        state.monitorLoading = false;
+        state.monitorPromise = null;
+        if (state.route === "dashboard") render();
+      }
+    })();
+    return state.monitorPromise;
   }
 
   function refreshAll() {
@@ -594,6 +600,7 @@
   }
 
   function monitorStatus(channel) {
+    if (get(channel, "enabled") === false) return statusPill("neutral", "已停用", "stop");
     const probe = monitorProbe(channel);
     if (!probe) return statusPill("neutral", "等待探测", "clock");
     if (boolValue(get(probe, "reachable"))) return statusPill("success", "外部已验证", "check");
@@ -634,7 +641,7 @@
       const latency = get(probe, "latency_ms", "latencyMs");
       const checkedAt = get(probe, "checked_at", "checkedAt");
       const error = get(probe, "error");
-      return `<div class="verification-item"><div class="verification-top"><strong>${escapeHtml(valueOrMissing(get(channel, "name")))}</strong>${monitorStatus(channel)}</div><div class="verification-meta">${probe ? `<span>${statusCode ? `HTTP ${escapeHtml(statusCode)}` : "未获得响应"}${latency !== undefined ? ` · ${escapeHtml(latency)} ms` : ""}</span><time>${escapeHtml(formatDate(checkedAt))}</time>` : "等待首次自动探测"}</div>${error ? `<p class="verification-error">${escapeHtml(error)}</p>` : ""}<button class="text-button" data-action="verify-tunnel" data-id="${escapeHtml(id)}">${icon("pulse")}立即验证</button></div>`;
+      return `<div class="verification-item"><div class="verification-top"><strong>${escapeHtml(valueOrMissing(get(channel, "name")))}</strong>${monitorStatus(channel)}</div><div class="verification-meta">${probe ? `<span>${statusCode ? `HTTP ${escapeHtml(statusCode)}` : "未获得响应"}${latency !== undefined ? ` · ${escapeHtml(latency)} ms` : ""}</span><time>${escapeHtml(formatDate(checkedAt))}</time>` : "等待首次自动探测"}</div>${error ? `<p class="verification-error">${escapeHtml(error)}</p>` : ""}<button class="text-button" data-action="verify-tunnel" data-id="${escapeHtml(id)}" ${get(channel, "enabled") === false ? "disabled" : ""}>${icon("pulse")}立即验证</button></div>`;
     }).join("") || `<div class="empty-state"><p>暂无通道</p></div>`}</div></section>`;
   }
 
