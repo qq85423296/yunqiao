@@ -49,6 +49,7 @@ type ServiceDependencies struct {
 	Plugin             PolicyPlugin
 	Now                func() time.Time
 	ReconcileInterval  time.Duration
+	MonitorInterval    time.Duration
 	DisableReconcile   bool
 	SkipInitialRestore bool
 }
@@ -84,8 +85,14 @@ type Service struct {
 	wake              chan struct{}
 	done              chan struct{}
 	reconcileInterval time.Duration
+	monitorInterval   time.Duration
 	disableReconcile  bool
 	skipInitial       bool
+
+	externalProbeMu sync.RWMutex
+	externalProbes  map[string]ExternalProbe
+	externalClient  *http.Client
+	monitorWG       sync.WaitGroup
 
 	syncMu sync.Mutex
 	syncCh chan struct{}
@@ -220,6 +227,10 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 	if interval <= 0 {
 		interval = 1500 * time.Millisecond
 	}
+	monitorInterval := dependencies.MonitorInterval
+	if monitorInterval <= 0 {
+		monitorInterval = 60 * time.Second
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &Service{
 		config: config, control: control, channels: store,
@@ -229,7 +240,8 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 		restoreErrs: make(map[string]string), lastGood: make(map[string]uint64), ctx: ctx, cancel: cancel,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), syncCh: make(chan struct{}),
 		publicListeners: make(map[string]map[int]*publicListener), publicPrimary: make(map[string]int),
-		reconcileInterval: interval, disableReconcile: dependencies.DisableReconcile,
+		reconcileInterval: interval, monitorInterval: monitorInterval, disableReconcile: dependencies.DisableReconcile,
+		externalProbes: make(map[string]ExternalProbe), externalClient: newExternalProbeClient(),
 		skipInitial: dependencies.SkipInitialRestore,
 	}
 	config.PluginAddr = pluginAddr
@@ -263,14 +275,20 @@ func (s *Service) reconcileLoop() {
 	defer close(s.done)
 	ticker := time.NewTicker(s.reconcileInterval)
 	defer ticker.Stop()
+	monitorTicker := time.NewTicker(s.monitorInterval)
+	defer monitorTicker.Stop()
+	s.scheduleExternalRecheck()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
 			_ = s.Reconcile(s.ctx)
+		case <-monitorTicker.C:
+			s.scheduleExternalRecheck()
 		case <-s.wake:
 			_ = s.Reconcile(s.ctx)
+			s.scheduleExternalRecheck()
 		}
 	}
 }
@@ -550,6 +568,10 @@ func (s *Service) Close(ctx context.Context) error {
 		s.mu.Unlock()
 		s.cancel()
 		<-s.done
+		s.monitorWG.Wait()
+		if s.externalClient != nil {
+			s.externalClient.CloseIdleConnections()
+		}
 		s.reconcileMu.Lock()
 		defer s.reconcileMu.Unlock()
 		var errs []error

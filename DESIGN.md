@@ -111,6 +111,7 @@ typography:
     lineHeight: 1.55
     letterSpacing: "0em"
 rounded:
+  track: "8px"
   xs: "4px"
   small: "10px"
   control: "12px"

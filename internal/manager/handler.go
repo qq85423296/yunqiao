@@ -112,6 +112,16 @@ func (s *Service) Handler(adminToken string) http.Handler {
 				"frp_sha256": s.frpSHA256, "engine_state": s.supervisorStatusesSummary(),
 				"reconcile_errors": s.ReconcileErrors(),
 			})
+		case path == "/api/v1/monitor":
+			if !managerMethod(w, r, http.MethodGet) || !authorizeManagerAdmin(w, r, adminHash) {
+				return
+			}
+			response, err := s.Monitor(r.Context())
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			writeManagerJSON(w, http.StatusOK, response)
 		case path == "/api/v1/tunnels":
 			s.handleTunnels(w, r, adminHash)
 		case strings.HasPrefix(path, "/api/v1/tunnels/"):
@@ -196,7 +206,7 @@ func (s *Service) handleTunnels(w http.ResponseWriter, r *http.Request, adminHas
 			writeManagerError(w, err)
 			return
 		}
-		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"tunnels": items})
+		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"tunnels": s.tunnelViews(items)})
 	case http.MethodPost:
 		var input channels.Channel
 		if !decodeManagerJSON(w, r, &input) {
@@ -274,6 +284,11 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 		writeManagerJSON(w, http.StatusNotFound, errorBody("not_found", "channel was not found"))
 		return
 	}
+	if r.Method == http.MethodPost && action == "verify" {
+		probe := s.verifyChannel(r.Context(), existing)
+		writeManagerJSON(w, http.StatusOK, probe)
+		return
+	}
 	if r.Method == http.MethodPost && action == "enable" {
 		desired := append([]channels.Channel(nil), s.mustChannels()...)
 		for index := range desired {
@@ -321,6 +336,9 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 	if err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	if (r.Method == http.MethodPut || r.Method == http.MethodDelete) && action == "" {
+		s.clearExternalProbe(channelID)
 	}
 	envelope, err := s.BuildConfig(deviceID)
 	if err != nil {

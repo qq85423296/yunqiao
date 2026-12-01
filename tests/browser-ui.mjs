@@ -28,8 +28,28 @@ const fixture = {
   connectorStatus: { bound: false, version: 'test-connector', frpConnected: false, engineState: 'not_started' },
   pairError: false,
   rebindError: false,
+  verified: {},
   setupRequired: true,
 };
+function monitorPayload() {
+  let todayIn = 0;
+  let todayOut = 0;
+  let verifiedCount = 0;
+  const channels = fixture.tunnels.map((item, index) => {
+    const input = 2048 * (index + 1);
+    const output = 1024 * (index + 1);
+    todayIn += input;
+    todayOut += output;
+    const channel = { channel_id: item.channel_id || item.tunnel_id, device_id: item.device_id, name: item.name, traffic_in: input, traffic_out: output, proxy_registered: true, stats_available: true };
+    if (fixture.verified[item.channel_id || item.tunnel_id]) {
+      channel.external_probe = fixture.verified[item.channel_id || item.tunnel_id];
+      channel.external_verified = fixture.verified[item.channel_id || item.tunnel_id].reachable;
+      if (channel.external_verified) verifiedCount += 1;
+    }
+    return channel;
+  });
+  return { generated_at: '2026-11-25T08:00:00Z', totals: { today_in: todayIn, today_out: todayOut, channel_count: channels.length, verified_count: verifiedCount }, channels };
+}
 let projectPort;
 
 function json(res, status, value) {
@@ -110,15 +130,23 @@ const server = http.createServer(async (req, res) => {
         json(res, 201, { manager_url: 'https://manager.test', enrollment_id: 'enr_test', secret: 'test-only-secret-not-a-real-credential-0000', expires_at: '2026-11-25T16:00:00Z' }); return;
       }
       if (route === '/api/v1/tunnels' && req.method === 'GET') { json(res, 200, { tunnels: fixture.tunnels }); return; }
+      if (route === '/api/v1/monitor' && req.method === 'GET') { json(res, 200, monitorPayload()); return; }
+      const verifyMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)\/verify$/);
+      if (verifyMatch && req.method === 'POST') {
+        const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
+        const probe = { source: 'manager_external_http', url: 'http://app.test:37200/', reachable: true, status_code: 200, latency_ms: 42, checked_at: '2026-11-25T08:00:00Z', error: '' };
+        fixture.verified[verifyMatch[1]] = probe;
+        json(res, 200, probe); return;
+      }
       const tunnelMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)$/);
       if (tunnelMatch && req.method === 'PUT') {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
-        fixture.tunnels = fixture.tunnels.map((item) => item.tunnel_id === tunnelMatch[1] ? { ...item, ...data } : item);
+        fixture.tunnels = fixture.tunnels.map((item) => (item.channel_id || item.tunnel_id) === tunnelMatch[1] ? { ...item, ...data } : item);
         json(res, 200, { channels: fixture.tunnels, revision: 4 }); return;
       }
       if (tunnelMatch && req.method === 'DELETE') {
         requests.push({ method: req.method, path: url.pathname, body: {} });
-        fixture.tunnels = fixture.tunnels.filter((item) => item.tunnel_id !== tunnelMatch[1]);
+        fixture.tunnels = fixture.tunnels.filter((item) => (item.channel_id || item.tunnel_id) !== tunnelMatch[1]);
         json(res, 200, { channels: fixture.tunnels, revision: 5 }); return;
       }
       if (route === '/api/v1/tunnels' && req.method === 'POST') {
@@ -279,7 +307,7 @@ try {
   await setValue('#setup-password', 'x');
   await setValue('#setup-password-confirm', 'x');
   await click('#login-submit');
-  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.health-strip')`);
+  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.monitor-stats')`);
   await check('首次设置后自动登录', `!document.querySelector('#setup-password')`);
   await click('[data-action="logout"]');
   await waitFor(`document.querySelector('#admin-password')`);
@@ -289,13 +317,17 @@ try {
   await check('错误密码返回 401 且不进入控制台', `!document.querySelector('#login-error').hidden && document.querySelector('#app-shell').hidden`);
   await setValue('#admin-password', 'x');
   await click('#login-submit');
-  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.health-strip')`);
+  await waitFor(`!document.querySelector('#app-shell').hidden && document.querySelector('.monitor-stats')`);
   await check('管理中心运行状态使用中文', `document.querySelector('#health-label').innerText.includes('未启动')`);
   await check('Admin token 仅写入 sessionStorage', `sessionStorage.getItem('yunqiao.manager.admin-token') === 'test-admin-token' && localStorage.getItem('yunqiao.manager.admin-token') === null`);
-  await check('概览健康状态、设备侧栏与真实配置 URL', `document.querySelector('.health-strip') && document.querySelector('.dashboard-tunnels').innerText.includes('app.test:37200') && document.body.innerText.includes('设备状态') && document.body.innerText.includes('最近操作')`);
-  await check('无外部探测明确未验证', `document.querySelector('.dashboard-tunnels').innerText.includes('app.test') && document.querySelector('.dashboard-tunnels').innerText.includes('未外部验证')`);
-  await check('1440 概览无横向溢出', `document.documentElement.scrollWidth <= innerWidth`);
-  await check('1440 概览表格无内部横向滚动', `(() => { const wrap = document.querySelector('.dashboard-tunnels .table-wrap'); return wrap && wrap.scrollWidth <= wrap.clientWidth + 1; })()`);
+  await check('首页展示真实流量统计与通道对比图', `document.querySelector('.monitor-stats') && document.querySelector('.traffic-list') && document.querySelector('.monitor-stats').innerText.includes('今日输入') && document.querySelector('.monitor-stats').innerText.includes('今日输出')`);
+  await check('自动验证等待首次探测不伪造通过', `document.querySelector('.verification-list').innerText.includes('等待首次自动探测')`);
+  await check('1440 监控首页无横向溢出', `document.documentElement.scrollWidth <= innerWidth`);
+  await check('流量对比图无内部横向滚动', `(() => { const list = document.querySelector('.traffic-list'); return list && list.scrollWidth <= list.clientWidth + 1; })()`);
+  await click('[data-action="verify-tunnel"]');
+  await waitFor(`document.querySelector('#toast-region').innerText.includes('外部验证通过')`);
+  await waitFor(`document.querySelector('.verification-list').innerText.includes('外部已验证')`);
+  await check('立即验证由真实 HTTP 响应更新状态', `document.querySelector('.verification-list').innerText.includes('HTTP 200') && document.querySelector('.verification-list').innerText.includes('42 ms')`);
   await shot('manager-dashboard-1440.png');
 
   await click('[data-route="devices"]');
@@ -364,7 +396,7 @@ try {
   const ipPortPost = requests.filter((item) => item.path === '/api/v1/tunnels' && item.body.name === 'IP 端口测试服务').at(-1);
   results.push({ name: 'IP 加显式端口保留在正式 POST', pass: ipPortPost?.body.custom_domain === '203.0.113.10:37001', value: ipPortPost?.body || null });
   await check('IP 端口通道保留自定义公网端口', `document.querySelector('#main-content').innerText.includes('203.0.113.10:37001')`);
-  const editID = fixture.tunnels.find((item) => item.name === 'IP 端口测试服务').tunnel_id;
+  const editID = fixture.tunnels.find((item) => item.name === 'IP 端口测试服务').channel_id || fixture.tunnels.find((item) => item.name === 'IP 端口测试服务').tunnel_id;
   await click(`[data-action="edit-tunnel"][data-id="${editID}"]`);
   await check('编辑表单回填通道配置', `document.querySelector('#tunnel-name').value === 'IP 端口测试服务' && document.querySelector('#custom-domain').value === '203.0.113.10:37001'`);
   await setValue('#local-port', '8098');
@@ -378,7 +410,7 @@ try {
   await click(`[data-action="delete-tunnel"][data-id="${editID}"]`);
   await waitFor(`!document.querySelector('#main-content').innerText.includes('IP 端口测试服务')`);
   const deletePost = requests.find((item) => item.path === `/api/v1/tunnels/${editID}` && item.method === 'DELETE');
-  results.push({ name: '删除通道通过 DELETE 移除配置', pass: !!deletePost && !fixture.tunnels.some((item) => item.tunnel_id === editID), value: deletePost || null });
+  results.push({ name: '删除通道通过 DELETE 移除配置', pass: !!deletePost && !fixture.tunnels.some((item) => (item.channel_id || item.tunnel_id) === editID), value: deletePost || null });
   await shot('manager-tunnels-1440.png');
 
   await click('[data-route="devices"]');

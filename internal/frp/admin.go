@@ -118,13 +118,15 @@ func (c *AdminClient) ServerInfo(ctx context.Context) (map[string]any, error) {
 
 // ProxyStatus is the subset shared by frpc and frps Admin responses.
 type ProxyStatus struct {
-	Name          string   `json:"name"`
-	Type          string   `json:"type"`
-	Status        string   `json:"status"`
-	LocalAddr     string   `json:"local_addr,omitempty"`
-	RemoteAddr    string   `json:"remote_addr,omitempty"`
-	CustomDomains []string `json:"custom_domains,omitempty"`
-	Error         string   `json:"err,omitempty"`
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	Status          string   `json:"status"`
+	LocalAddr       string   `json:"local_addr,omitempty"`
+	RemoteAddr      string   `json:"remote_addr,omitempty"`
+	CustomDomains   []string `json:"custom_domains,omitempty"`
+	Error           string   `json:"err,omitempty"`
+	TodayTrafficIn  int64    `json:"todayTrafficIn"`
+	TodayTrafficOut int64    `json:"todayTrafficOut"`
 }
 
 // Proxy retrieves one frps proxy by type and name.

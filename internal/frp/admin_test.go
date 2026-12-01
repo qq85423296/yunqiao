@@ -28,7 +28,7 @@ func TestAdminClientAuthenticationStatusAndReload(t *testing.T) {
 		case "/api/status":
 			_ = json.NewEncoder(w).Encode(map[string][]ProxyStatus{"http": {{Name: "dev_a.http.web", Type: "http", Status: "running"}}})
 		case "/api/proxy/http":
-			_ = json.NewEncoder(w).Encode([]ProxyStatus{{Name: "dev_a.http.web", Type: "http", Status: "running"}})
+			_, _ = w.Write([]byte(`{"proxies":[{"name":"dev_a.http.web","type":"http","status":"running","todayTrafficIn":123456,"todayTrafficOut":654321}]}`))
 		case "/api/proxy/http/dev_a.http.web":
 			_ = json.NewEncoder(w).Encode(ProxyStatus{Name: "dev_a.http.web", Type: "http", Status: "running"})
 		case "/api/serverinfo":
@@ -60,6 +60,9 @@ func TestAdminClientAuthenticationStatusAndReload(t *testing.T) {
 	proxies, err := client.Proxies(context.Background(), "http")
 	if err != nil || len(proxies) != 1 {
 		t.Fatalf("proxies=%+v err=%v", proxies, err)
+	}
+	if proxies[0].TodayTrafficIn != 123456 || proxies[0].TodayTrafficOut != 654321 {
+		t.Fatalf("today traffic was not mapped from the official JSON fields: %+v", proxies[0])
 	}
 	proxy, err := client.Proxy(context.Background(), "http", "dev_a.http.web")
 	if err != nil || proxy.Name != "dev_a.http.web" {

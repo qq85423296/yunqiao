@@ -41,6 +41,10 @@
     tunnelFieldErrors: {},
     tunnelFormError: null,
     notice: null,
+    monitor: null,
+    monitorLoading: false,
+    monitorError: null,
+    monitorPollingStarted: false,
     selectedTunnelId: null,
     expandedStages: new Set([1]),
     dialog: null,
@@ -338,6 +342,11 @@
       document.querySelector("#setup-password-confirm")?.remove();
       syncMobileNav();
       render();
+      if (!state.monitorPollingStarted) {
+        state.monitorPollingStarted = true;
+        window.setInterval(() => { if (state.token && state.route === "dashboard") loadMonitor(); }, 10000);
+      }
+      loadMonitor();
       await Promise.all([loadHealth(), loadResource("tunnels"), loadResource("audit")]);
     } catch (error) {
       clearToken();
@@ -367,6 +376,20 @@
     } finally {
       resource.loading = false;
       render();
+    }
+  }
+
+  async function loadMonitor() {
+    if (!state.token || state.monitorLoading) return;
+    state.monitorLoading = true;
+    try {
+      state.monitor = await apiRequest("/api/v1/monitor");
+      state.monitorError = null;
+    } catch (error) {
+      state.monitorError = error;
+    } finally {
+      state.monitorLoading = false;
+      if (state.route === "dashboard") render();
     }
   }
 
@@ -551,14 +574,78 @@
     }).join("") || `<div class="empty-state"><p>尚未绑定设备</p></div>`}</div></section>`;
   }
 
+  function monitorChannels() {
+    return asList(state.monitor, ["channels"]);
+  }
+
+  function formatBytes(value) {
+    if (value === undefined || value === null || value === "") return "未提供";
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "未提供";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let size = Math.abs(number);
+    let index = 0;
+    while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1; }
+    return `${size >= 100 || index === 0 ? Math.round(size) : size.toFixed(1)} ${units[index]}`;
+  }
+
+  function monitorProbe(channel) {
+    return get(channel, "external_probe", "externalProbe") || null;
+  }
+
+  function monitorStatus(channel) {
+    const probe = monitorProbe(channel);
+    if (!probe) return statusPill("neutral", "等待探测", "clock");
+    if (boolValue(get(probe, "reachable"))) return statusPill("success", "外部已验证", "check");
+    return statusPill("error", "外部不可达", "error");
+  }
+
+  function renderMonitorStats(channels) {
+    const totals = get(state.monitor, "totals") || {};
+    const verified = Number(get(totals, "verified_count", "verifiedCount") || 0);
+    const cards = [
+      ["今日输入", formatBytes(get(totals, "today_in", "todayIn")), "所有实例真实计数"],
+      ["今日输出", formatBytes(get(totals, "today_out", "todayOut")), "所有实例真实计数"],
+      ["外部验证通过", `${verified} / ${channels.length}`, "由 VPS 实际 HTTP 探测"],
+      ["自动复检", "60 秒", "失败也会显示原因"],
+    ];
+    return `<section class="monitor-stats">${cards.map(([label, value, note]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join("")}</section>`;
+  }
+
+  function renderTrafficChart(channels) {
+    if (!channels.length) return `<section class="panel">${emptyState("route", "暂无通道流量", "创建通道后，首页会从真实 frps Admin 读取输入和输出。")}</section>`;
+    const maximum = Math.max(1, ...channels.flatMap((channel) => [Number(get(channel, "traffic_in", "trafficIn") || 0), Number(get(channel, "traffic_out", "trafficOut") || 0)]));
+    return `<section class="panel"><div class="panel-header"><div><h2>通道流量对比</h2><p>今日实际输入与输出，不把未提供统计写成 0</p></div><span class="code-value">frps Admin</span></div><div class="traffic-list">${channels.map((channel) => {
+      const id = String(get(channel, "channel_id", "channelId") || "");
+      const available = get(channel, "stats_available", "statsAvailable") !== false;
+      const input = Number(get(channel, "traffic_in", "trafficIn") || 0);
+      const output = Number(get(channel, "traffic_out", "trafficOut") || 0);
+      const inputWidth = available ? Math.max(input > 0 ? 2 : 0, Math.round(input / maximum * 100)) : 0;
+      const outputWidth = available ? Math.max(output > 0 ? 2 : 0, Math.round(output / maximum * 100)) : 0;
+      return `<div class="traffic-row"><div class="traffic-name"><strong>${escapeHtml(valueOrMissing(get(channel, "name")))}</strong><small>${escapeHtml(id)}</small></div><div class="traffic-bars">${available ? `<div class="traffic-line"><span>输入</span><div class="traffic-track"><div class="traffic-fill in" style="width:${inputWidth}%"></div></div><strong>${escapeHtml(formatBytes(input))}</strong></div><div class="traffic-line"><span>输出</span><div class="traffic-track"><div class="traffic-fill out" style="width:${outputWidth}%"></div></div><strong>${escapeHtml(formatBytes(output))}</strong></div>` : `<p class="stats-error">${escapeHtml(valueOrMissing(get(channel, "stats_error", "statsError")))}</p>`}</div><div class="traffic-status">${monitorStatus(channel)}</div></div>`;
+    }).join("")}</div></section>`;
+  }
+
+  function renderVerificationPanel(channels) {
+    return `<section class="panel"><div class="panel-header"><div><h2>自动验证</h2><p>VPS 每 60 秒向公网地址发起真实请求</p></div></div><div class="verification-list">${channels.map((channel) => {
+      const id = String(get(channel, "channel_id", "channelId") || "");
+      const probe = monitorProbe(channel);
+      const statusCode = get(probe, "status_code", "statusCode");
+      const latency = get(probe, "latency_ms", "latencyMs");
+      const checkedAt = get(probe, "checked_at", "checkedAt");
+      const error = get(probe, "error");
+      return `<div class="verification-item"><div class="verification-top"><strong>${escapeHtml(valueOrMissing(get(channel, "name")))}</strong>${monitorStatus(channel)}</div><div class="verification-meta">${probe ? `<span>${statusCode ? `HTTP ${escapeHtml(statusCode)}` : "未获得响应"}${latency !== undefined ? ` · ${escapeHtml(latency)} ms` : ""}</span><time>${escapeHtml(formatDate(checkedAt))}</time>` : "等待首次自动探测"}</div>${error ? `<p class="verification-error">${escapeHtml(error)}</p>` : ""}<button class="text-button" data-action="verify-tunnel" data-id="${escapeHtml(id)}">${icon("pulse")}立即验证</button></div>`;
+    }).join("") || `<div class="empty-state"><p>暂无通道</p></div>`}</div></section>`;
+  }
+
   function renderDashboard() {
-    const attention = state.tunnels.find((tunnel) => journeyFor(tunnel).some((node) => node.tone === "error"));
-    return `<section>${pageHeading("运行概览", "设备、通道与公网入口", `<button class="button" data-action="refresh">${icon("refresh")}刷新</button><button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建访问通道</button>`)}
+    const channels = monitorChannels();
+    if (!state.monitor && state.monitorLoading) return `<section>${pageHeading("访问监控", "VPS 自动验证与真实流量统计", "")}<section class="panel">${loadingBlock("正在读取真实监控数据")}</section>`;
+    return `<section>${pageHeading("访问监控", "VPS 自动验证与真实 frps 流量统计", `<button class="button" data-action="refresh-monitor">${icon("refresh")}刷新</button><button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建访问通道</button>`)}
       ${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "info")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}
-      ${renderHealthStrip()}
-      ${renderAttention(attention)}
-      <div class="content-grid"><div class="stack"><section class="panel dashboard-tunnels"><div class="panel-header"><div><h2>最近访问通道</h2><p>${state.tunnels.length} 条 HTTP 通道</p></div><button class="text-button" data-route="tunnels">查看全部${icon("arrow")}</button></div>${renderTunnelCollection(state.tunnels.slice(0, 5), false)}</section></div>
-      <aside class="side-stack stack">${renderDeviceSummary()}<section class="panel"><div class="panel-header"><div><h2>最近操作</h2><p>配置与状态变化</p></div></div><div class="panel-body">${renderAudit(4)}</div></section></aside></div></section>`;
+      ${state.monitorError ? errorBanner(state.monitorError, "refresh-monitor") : ""}
+      ${renderMonitorStats(channels)}
+      <div class="content-grid"><div class="stack">${renderTrafficChart(channels)}</div><aside class="side-stack stack">${renderVerificationPanel(channels)}</aside></div></section>`;
   }
 
   function renderTunnelCollection(tunnels, includeEmptyAction = true) {
@@ -1026,6 +1113,18 @@
     }
   }
 
+  async function verifyTunnel(id) {
+    try {
+      const result = await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}/verify`, { method: "POST", body: {} });
+      const probe = get(result, "external_probe", "externalProbe") || result;
+      const reachable = boolValue(get(probe, "reachable"));
+      showToast(reachable ? "外部验证通过" : "外部验证未通过", reachable ? "VPS 已收到真实 HTTP 响应。" : (get(probe, "error") || "请查看错误证据。"), reachable ? "success" : "error");
+      await loadMonitor();
+    } catch (error) {
+      showToast("验证失败", errorDetails(error).message, "error");
+    }
+  }
+
   async function deleteDevice(id) {
     try {
       await apiRequest(`/api/v1/devices/${encodeURIComponent(id)}/delete`, { method: "DELETE" });
@@ -1124,6 +1223,8 @@
     if (action === "new-tunnel") openTunnelForm();
     else if (action === "cancel-tunnel") { state.showTunnelForm = false; state.editingTunnelId = null; state.tunnelFormError = null; closeTaskDialog(); render(); }
     else if (action === "refresh") refreshAll();
+    else if (action === "refresh-monitor") loadMonitor();
+    else if (action === "verify-tunnel") verifyTunnel(button.dataset.id);
     else if (action === "refresh-tunnels") loadResource("tunnels");
     else if (action === "refresh-devices") loadResource("devices");
     else if (action === "refresh-audit") loadResource("audit");

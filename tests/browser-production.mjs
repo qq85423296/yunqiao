@@ -215,7 +215,21 @@ try {
   if (tunnels.tunnels.length !== 1 || tunnels.tunnels[0].custom_domain !== 'production.test') throw new Error('tunnel was not persisted');
   await check('通道入口包含实例 HTTP 端口', `document.body.innerText.includes('production.test:37330')`);
   await check('无外部探测保持未验证', `document.body.innerText.includes('未外部验证') || document.body.innerText.includes('未验证')`);
-  await shot('manager-production-1440.png');
+  const channelID = tunnels.tunnels[0].channel_id;
+  const verification = await postJSON(`${managerURL}/api/v1/tunnels/${channelID}/verify`, {}, true);
+  results.push({ name: '真实外部验证返回 VPS HTTP 证据', pass: verification.source === 'manager_external_http' && verification.url.includes('production.test:37330') && verification.reachable === false && verification.error.length > 0, value: { source: verification.source, reachable: verification.reachable, error: verification.error } });
+  const monitor = await getJSON(`${managerURL}/api/v1/monitor`, { headers: { Authorization: `Bearer ${adminToken}` } });
+  if (!Array.isArray(monitor.channels) || monitor.channels.length !== 1 || !monitor.generated_at) throw new Error('monitor did not return real channel statistics');
+  await click('[data-route="dashboard"]');
+  await waitFor(`document.querySelector('.monitor-stats') && document.querySelector('.verification-list')`);
+  await click('[data-action="refresh-monitor"]');
+  await waitFor(`document.querySelector('.traffic-list .traffic-row')`, 15000);
+  await check('首页显示今日输入输出统计', `document.querySelector('.monitor-stats').innerText.includes('今日输入') && document.querySelector('.monitor-stats').innerText.includes('今日输出') && !!document.querySelector('.traffic-list')`);
+  await check('首页显示真实流量和验证区域', `document.querySelector('.traffic-list') && document.querySelector('.verification-list')`);
+  await click('[data-action="verify-tunnel"]');
+  await waitFor(`document.querySelector('#toast-region').innerText.includes('外部验证未通过')`);
+  await check('首页验证失败显示真实原因', `document.querySelector('.verification-list').innerText.includes('外部不可达') && document.querySelector('.verification-error')?.innerText.length > 0`);
+  await shot('manager-production-monitor.png');
 
   await click('[data-route="tunnels"]');
   await click('[data-action="go-diagnostics"]');
