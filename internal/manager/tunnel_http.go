@@ -28,6 +28,7 @@ type tunnelPatchInput struct {
 	TemplateID       *string `json:"template_id"`
 	TemplateVersion  *string `json:"template_version"`
 	UsernameHint     *string `json:"username_hint"`
+	DisplayMode      *string `json:"display_mode"`
 	AppID            *string `json:"app_id"`
 	Note             *string `json:"note"`
 	OperationID      string  `json:"operation_id"`
@@ -101,6 +102,9 @@ func mergeTunnelPatch(existing channels.Channel, patch tunnelPatchInput) (channe
 	}
 	if patch.UsernameHint != nil {
 		merged.UsernameHint = *patch.UsernameHint
+	}
+	if patch.DisplayMode != nil {
+		merged.DisplayMode = *patch.DisplayMode
 	}
 	if patch.AppID != nil {
 		merged.AppID = *patch.AppID

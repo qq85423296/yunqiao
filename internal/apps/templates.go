@@ -39,15 +39,27 @@ type Template struct {
 }
 
 func Templates() []Template {
-	return []Template{{
-		ID: "ssh", Version: SSHVersion, Protocol: "tcp", DefaultPort: 22,
-		Fields: []Field{
-			{Name: "local_ip", Label: "SSH 主机内网 IP", Type: "ip", Required: true},
-			{Name: "local_port", Label: "SSH 端口", Type: "port", Required: true, Default: "22"},
-			{Name: "username_hint", Label: "用户名提示", Type: "username", Required: false, Description: "仅用于原生 ssh 命令，不保存密码或私钥"},
-			{Name: "remote_port", Label: "公网 TCP 端口", Type: "port", Required: false, Description: "留空由设备端口池自动分配"},
+	return []Template{
+		{
+			ID: "ssh", Version: SSHVersion, Protocol: "tcp", DefaultPort: 22,
+			Fields: []Field{
+				{Name: "local_ip", Label: "SSH 主机内网 IP", Type: "ip", Required: true},
+				{Name: "local_port", Label: "SSH 端口", Type: "port", Required: true, Default: "22"},
+				{Name: "username_hint", Label: "用户名提示", Type: "username", Required: false, Description: "仅用于原生 ssh 命令，不保存密码或私钥"},
+				{Name: "remote_port", Label: "公网 TCP 端口", Type: "port", Required: false, Description: "留空由设备端口池自动分配"},
+			},
 		},
-	}}
+		{
+			ID: "rdp", Version: RDPVersion, Protocol: "tcp", DefaultPort: 3389,
+			Fields: []Field{
+				{Name: "local_ip", Label: "Windows 主机内网 IP", Type: "ip", Required: true},
+				{Name: "local_port", Label: "RDP 端口", Type: "port", Required: true, Default: "3389"},
+				{Name: "username_hint", Label: "域用户名或 UPN 提示", Type: "username", Required: false, Description: "仅写入 RDP 用户名提示，不保存密码"},
+				{Name: "display_mode", Label: "显示模式", Type: "select", Required: true, Default: "windowed"},
+				{Name: "remote_port", Label: "公网 TCP 端口", Type: "port", Required: false, Description: "留空由设备端口池自动分配"},
+			},
+		},
+	}
 }
 
 func SSH(username string) (Template, error) {
@@ -83,24 +95,32 @@ func SSHCommand(publicEndpoint, username string) (string, error) {
 	if err := ValidateSSHUsername(username); err != nil {
 		return "", err
 	}
-	host, portText, err := net.SplitHostPort(strings.TrimSpace(publicEndpoint))
+	host, port, err := parsePublicEndpoint(publicEndpoint)
 	if err != nil {
-		return "", fmt.Errorf("invalid SSH public endpoint: %w", err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return "", fmt.Errorf("invalid SSH public port")
-	}
-	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	if net.ParseIP(host) == nil {
-		parsed, err := endpoint.ParseCustomDomain(host)
-		if err != nil || parsed.Host != strings.ToLower(host) {
-			return "", fmt.Errorf("invalid SSH public host")
-		}
+		return "", err
 	}
 	target := host
 	if username != "" {
 		target = username + "@" + host
 	}
 	return "ssh -p " + strconv.Itoa(port) + " " + target, nil
+}
+
+func parsePublicEndpoint(publicEndpoint string) (string, int, error) {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(publicEndpoint))
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid public endpoint: %w", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("invalid public port")
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if net.ParseIP(host) == nil {
+		parsed, err := endpoint.ParseCustomDomain(host)
+		if err != nil || parsed.Host != strings.ToLower(host) {
+			return "", 0, fmt.Errorf("invalid public host")
+		}
+	}
+	return host, port, nil
 }

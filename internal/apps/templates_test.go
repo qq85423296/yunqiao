@@ -8,7 +8,7 @@ import (
 
 func TestSSHTemplateAndCommand(t *testing.T) {
 	templates := Templates()
-	if len(templates) != 1 || templates[0].ID != "ssh" || templates[0].Version != "1" || templates[0].DefaultPort != 22 {
+	if len(templates) != 2 || templates[0].ID != "ssh" || templates[0].Version != "1" || templates[0].DefaultPort != 22 || templates[1].ID != "rdp" || templates[1].DefaultPort != 3389 {
 		t.Fatalf("unexpected templates: %+v", templates)
 	}
 	for _, test := range []struct {

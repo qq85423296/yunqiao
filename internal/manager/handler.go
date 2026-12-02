@@ -132,6 +132,8 @@ func (s *Service) Handler(adminToken string) http.Handler {
 			s.handleTunnels(w, r, adminHash)
 		case strings.HasPrefix(path, "/api/v1/tunnels/"):
 			s.handleTunnelAction(w, r, adminHash)
+		case strings.HasPrefix(path, "/api/v1/apps/"):
+			s.handleAppLaunchFile(w, r, adminHash)
 		case path == "/api/v1/diagnostics":
 			s.handleDiagnostics(w, r, adminHash)
 		case path == "/api/v1/audit":

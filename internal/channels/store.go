@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS channels (
 	template_id TEXT NOT NULL DEFAULT '',
 	template_version TEXT NOT NULL DEFAULT '',
 	username_hint TEXT NOT NULL DEFAULT '',
+	display_mode TEXT NOT NULL DEFAULT '',
 	app_id TEXT NOT NULL DEFAULT '',
 	note TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -246,6 +247,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS channels_enabled_custom_domain
 	ON channels(custom_domain) WHERE enabled = 1 AND type = 'http';
 CREATE INDEX IF NOT EXISTS channels_device_order
 	ON channels(device_id, created_at, channel_id);
+CREATE UNIQUE INDEX IF NOT EXISTS channels_unique_app_id
+	ON channels(app_id) WHERE app_id <> '';
 
 CREATE TABLE IF NOT EXISTS port_leases (
 	instance_id TEXT NOT NULL,

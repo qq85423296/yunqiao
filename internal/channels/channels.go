@@ -30,6 +30,7 @@ type Channel struct {
 	TemplateID      string    `json:"template_id,omitempty"`
 	TemplateVersion string    `json:"template_version,omitempty"`
 	UsernameHint    string    `json:"username_hint,omitempty"`
+	DisplayMode     string    `json:"display_mode,omitempty"`
 	AppID           string    `json:"app_id,omitempty"`
 	Note            string    `json:"note,omitempty"`
 	Enabled         bool      `json:"enabled"`
@@ -104,6 +105,7 @@ func normalizeChannel(channel Channel) (Channel, error) {
 	channel.TemplateID = strings.TrimSpace(channel.TemplateID)
 	channel.TemplateVersion = strings.TrimSpace(channel.TemplateVersion)
 	channel.UsernameHint = strings.TrimSpace(channel.UsernameHint)
+	channel.DisplayMode = strings.TrimSpace(channel.DisplayMode)
 	channel.AppID = strings.TrimSpace(channel.AppID)
 	channel.Note = strings.TrimSpace(channel.Note)
 	if channel.ChannelID == "" || channel.DeviceID == "" || channel.Name == "" {
@@ -113,21 +115,33 @@ func normalizeChannel(channel Channel) (Channel, error) {
 		return Channel{}, fmt.Errorf("%w: channel name must contain 1 to 64 characters", ErrInvalidInput)
 	}
 	if !validText(channel.ChannelID) || !validText(channel.DeviceID) || !validText(channel.Name) ||
-		!validText(channel.TemplateID) || !validText(channel.TemplateVersion) || !validText(channel.UsernameHint) || !validText(channel.AppID) || !validText(channel.Note) {
+		!validText(channel.TemplateID) || !validText(channel.TemplateVersion) || !validText(channel.UsernameHint) || !validText(channel.DisplayMode) || !validText(channel.AppID) || !validText(channel.Note) {
 		return Channel{}, fmt.Errorf("%w: channel text contains invalid characters", ErrInvalidInput)
 	}
-	if utf8.RuneCountInString(channel.TemplateVersion) > 32 || utf8.RuneCountInString(channel.UsernameHint) > 64 {
-		return Channel{}, fmt.Errorf("%w: template version or username hint is too long", ErrInvalidInput)
+	if utf8.RuneCountInString(channel.TemplateVersion) > 32 || utf8.RuneCountInString(channel.UsernameHint) > 64 || utf8.RuneCountInString(channel.DisplayMode) > 16 {
+		return Channel{}, fmt.Errorf("%w: template metadata is too long", ErrInvalidInput)
 	}
-	if channel.TemplateID == "" && (channel.TemplateVersion != "" || channel.UsernameHint != "") {
+	if channel.TemplateID == "" && (channel.TemplateVersion != "" || channel.UsernameHint != "" || channel.DisplayMode != "") {
 		return Channel{}, fmt.Errorf("%w: template metadata requires template_id", ErrInvalidInput)
 	}
-	if channel.UsernameHint != "" && channel.TemplateID != "ssh" {
-		return Channel{}, fmt.Errorf("%w: username_hint is only valid for the SSH template", ErrInvalidInput)
+	if channel.UsernameHint != "" && channel.TemplateID != "ssh" && channel.TemplateID != "rdp" {
+		return Channel{}, fmt.Errorf("%w: username_hint requires an SSH or RDP template", ErrInvalidInput)
 	}
-	if channel.TemplateID == "ssh" {
+	switch channel.TemplateID {
+	case "ssh":
 		if err := apps.ValidateSSHUsername(channel.UsernameHint); err != nil {
 			return Channel{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+	case "rdp":
+		if err := apps.ValidateRDPUsername(channel.UsernameHint); err != nil {
+			return Channel{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if channel.DisplayMode != "" && channel.DisplayMode != "windowed" && channel.DisplayMode != "fullscreen" {
+			return Channel{}, fmt.Errorf("%w: invalid RDP display mode", ErrInvalidInput)
+		}
+	default:
+		if channel.DisplayMode != "" {
+			return Channel{}, fmt.Errorf("%w: display_mode is only valid for the RDP template", ErrInvalidInput)
 		}
 	}
 	if channel.Type != "http" && channel.Type != "tcp" {
@@ -220,7 +234,7 @@ func classifyChannelError(err error) error {
 }
 
 const channelColumns = `channel_id, device_id, name, type, local_ip, local_port,
-	custom_domain, remote_port, template_id, template_version, username_hint, app_id, note, enabled, created_at, updated_at`
+	custom_domain, remote_port, template_id, template_version, username_hint, display_mode, app_id, note, enabled, created_at, updated_at`
 
 func getChannel(conn *sql.Conn, channelID string) (Channel, error) {
 	row := conn.QueryRowContext(context.Background(),
@@ -267,7 +281,7 @@ func scanChannel(row scanner) (Channel, error) {
 	err := row.Scan(&channel.ChannelID, &channel.DeviceID, &channel.Name,
 		&channel.Type, &channel.LocalIP, &channel.LocalPort,
 		&channel.CustomDomain, &remotePort, &channel.TemplateID, &channel.TemplateVersion,
-		&channel.UsernameHint, &channel.AppID, &channel.Note, &enabled, &createdAt, &updatedAt)
+		&channel.UsernameHint, &channel.DisplayMode, &channel.AppID, &channel.Note, &enabled, &createdAt, &updatedAt)
 	if err != nil {
 		return Channel{}, err
 	}

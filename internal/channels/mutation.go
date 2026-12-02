@@ -315,11 +315,11 @@ func insertChannel(conn *sql.Conn, channel Channel) error {
 	_, err := conn.ExecContext(context.Background(), `
 		INSERT INTO channels (
 			channel_id, device_id, name, type, local_ip, local_port,
-			custom_domain, remote_port, template_id, template_version, username_hint, app_id, note, enabled, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			custom_domain, remote_port, template_id, template_version, username_hint, display_mode, app_id, note, enabled, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		channel.ChannelID, channel.DeviceID, channel.Name, channel.Type,
 		channel.LocalIP, channel.LocalPort, channel.CustomDomain, nullablePort(channel.RemotePort),
-		channel.TemplateID, channel.TemplateVersion, channel.UsernameHint, channel.AppID, channel.Note, boolInt(channel.Enabled),
+		channel.TemplateID, channel.TemplateVersion, channel.UsernameHint, channel.DisplayMode, channel.AppID, channel.Note, boolInt(channel.Enabled),
 		timeNanos(channel.CreatedAt), timeNanos(channel.UpdatedAt),
 	)
 	if err != nil {
@@ -331,10 +331,10 @@ func insertChannel(conn *sql.Conn, channel Channel) error {
 func updateChannel(conn *sql.Conn, channel Channel) error {
 	result, err := conn.ExecContext(context.Background(), `
 		UPDATE channels SET name = ?, local_ip = ?, local_port = ?, custom_domain = ?,
-			remote_port = ?, template_id = ?, template_version = ?, username_hint = ?, app_id = ?, note = ?, enabled = ?, updated_at = ?
+			remote_port = ?, template_id = ?, template_version = ?, username_hint = ?, display_mode = ?, app_id = ?, note = ?, enabled = ?, updated_at = ?
 		WHERE channel_id = ? AND device_id = ? AND type = ?`,
 		channel.Name, channel.LocalIP, channel.LocalPort, channel.CustomDomain,
-		nullablePort(channel.RemotePort), channel.TemplateID, channel.TemplateVersion, channel.UsernameHint,
+		nullablePort(channel.RemotePort), channel.TemplateID, channel.TemplateVersion, channel.UsernameHint, channel.DisplayMode,
 		channel.AppID, channel.Note, boolInt(channel.Enabled), timeNanos(channel.UpdatedAt),
 		channel.ChannelID, channel.DeviceID, channel.Type,
 	)

@@ -26,7 +26,7 @@ func testTCPChannel(id string) Channel {
 	return Channel{
 		ChannelID: id, DeviceID: "dev-one", Name: "SSH " + id,
 		Type: "tcp", LocalIP: "::1", LocalPort: 22, Enabled: true,
-		TemplateID: "ssh", AppID: "app_ssh", Note: "原生 SSH 客户端",
+		TemplateID: "ssh", AppID: "app_" + id, Note: "原生 SSH 客户端",
 	}
 }
 
