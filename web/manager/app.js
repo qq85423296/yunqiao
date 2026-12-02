@@ -105,7 +105,7 @@
   }
 
   function newTunnelDraft() {
-    return { device_id: "", name: "", type: "http", local_ip: "127.0.0.1", local_port: "", custom_domain: "", remote_port: "", note: "", template_id: "", template_version: "", username_hint: "", operation_id: newOperationID() };
+    return { device_id: "", name: "", type: "http", local_ip: "127.0.0.1", local_port: "", custom_domain: "", remote_port: "", note: "", template_id: "", template_version: "", username_hint: "", display_mode: "", operation_id: newOperationID() };
   }
 
   function tunnelType(tunnel) { return String(get(tunnel, "type", "channel_type") || "http").toLowerCase(); }
@@ -701,8 +701,9 @@
     const id = tunnelId(tunnel);
     const endpoint = publicEndpointFor(tunnel);
     const launchCommand = String(get(tunnel, "launch_command", "launchCommand") || "");
+    const rdpAppID = tunnelType(tunnel) === "tcp" && get(tunnel, "template_id") === "rdp" ? String(get(tunnel, "app_id") || "") : "";
     const enabled = get(tunnel, "enabled") !== false;
-    return `<button class="button button-small" data-action="copy" data-value="${escapeHtml(endpoint)}" data-label="公网地址" ${endpoint ? "" : "disabled"}>${icon("copy")}复制</button>${launchCommand ? `<button class="button button-small" data-action="copy" data-value="${escapeHtml(launchCommand)}" data-label="SSH 命令">${icon("copy")}SSH 命令</button>` : ""}<button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="toggle-tunnel" data-id="${escapeHtml(id)}">${enabled ? "停用" : "启用"}</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button>`;
+    return `<button class="button button-small" data-action="copy" data-value="${escapeHtml(endpoint)}" data-label="公网地址" ${endpoint ? "" : "disabled"}>${icon("copy")}复制</button>${launchCommand ? `<button class="button button-small" data-action="copy" data-value="${escapeHtml(launchCommand)}" data-label="SSH 命令">${icon("copy")}SSH 命令</button>` : ""}${rdpAppID ? `<button class="button button-small" data-action="download-rdp" data-id="${escapeHtml(rdpAppID)}">${icon("external")}RDP 文件</button>` : ""}<button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="toggle-tunnel" data-id="${escapeHtml(id)}">${enabled ? "停用" : "启用"}</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button>`;
   }
 
   function renderTunnelCollection(tunnels, includeEmptyAction = true) {
@@ -772,6 +773,12 @@
         draft.template_version = "1";
         if (draft.username_hint && (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(draft.username_hint) || [...draft.username_hint].length > 64)) errors.username_hint = "用户名仅支持字母、数字、点、下划线和连字符，不能以点或连字符开头。";
       }
+      if (draft.template_id === "rdp") {
+        draft.template_version = "1";
+        if (!draft.display_mode) draft.display_mode = "windowed";
+        if (!["windowed", "fullscreen"].includes(draft.display_mode)) errors.display_mode = "请选择窗口或全屏模式。";
+        if (draft.username_hint && (/[\x00-\x1F\x7F]/.test(draft.username_hint) || draft.username_hint.trim() !== draft.username_hint || [...draft.username_hint].length > 64)) errors.username_hint = "RDP 用户名不能包含控制字符、换行或首尾空白。";
+      }
     } else {
       try { draft.custom_domain = normalizeDomain(draft.custom_domain); }
       catch (error) { errors.custom_domain = error.message; }
@@ -802,6 +809,20 @@
     return normalized && previewPort ? `http://${previewHost}:${previewPort}` : "填写域名或 IP 后生成公网入口";
   }
 
+  function renderTemplateFields(draft, editing) {
+    if (draft.type !== "tcp") return "";
+    let specific = "";
+    if (["ssh", "rdp"].includes(draft.template_id)) {
+      const label = draft.template_id === "rdp" ? "RDP 域用户名或 UPN 提示" : "SSH 用户名提示";
+      const placeholder = draft.template_id === "rdp" ? "例如 HOME\\alice 或 alice@example.com" : "例如 root 或 nas-admin";
+      specific += `<div class="field full"><label for="username-hint">${label}</label><input id="username-hint" name="username_hint" data-draft="username_hint" maxlength="64" value="${escapeHtml(draft.username_hint)}" placeholder="${placeholder}" aria-invalid="${!!state.tunnelFieldErrors.username_hint}"><p class="field-help">只保存连接提示，不保存目标密码或私钥。</p>${fieldError("username_hint")}</div>`;
+    }
+    if (draft.template_id === "rdp") {
+      specific += `<div class="field full"><label for="display-mode">显示模式</label><select id="display-mode" name="display_mode" data-draft="display_mode"><option value="windowed" ${draft.display_mode !== "fullscreen" ? "selected" : ""}>窗口模式 · 1920×1080</option><option value="fullscreen" ${draft.display_mode === "fullscreen" ? "selected" : ""}>全屏模式</option></select></div>`;
+    }
+    return `<div class="field full"><label for="tunnel-template">访问模板</label><select id="tunnel-template" name="template_id" data-draft="template_id" ${editing ? "disabled" : ""}><option value="" ${!draft.template_id ? "selected" : ""}>通用 TCP</option><option value="ssh" ${draft.template_id === "ssh" ? "selected" : ""}>SSH · 原生 OpenSSH</option><option value="rdp" ${draft.template_id === "rdp" ? "selected" : ""}>RDP · Windows 远程桌面</option></select>${editing ? `<input type="hidden" name="template_id" value="${escapeHtml(draft.template_id)}">` : ""}</div>${specific}`;
+  }
+
   function renderTunnelForm() {
     if (!state.showTunnelForm) return "";
     const draft = state.tunnelDraft;
@@ -814,7 +835,7 @@
     const protocolFields = draft.type === "tcp"
       ? `<div class="field full"><label for="remote-port">公网 TCP 端口</label><input id="remote-port" name="remote_port" data-draft="remote_port" inputmode="numeric" type="number" min="1" max="65535" value="${escapeHtml(draft.remote_port)}" placeholder="留空自动分配" aria-invalid="${!!state.tunnelFieldErrors.remote_port}"><p class="field-help">设备可用池：${escapeHtml(valueOrMissing(range.start))}–${escapeHtml(valueOrMissing(range.end))}。留空自动选择，指定端口发生竞争时最多一条成功。</p>${fieldError("remote_port")}</div><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>原生 TCP 公开入口</strong><p>目标服务自行负责身份认证。需要云桥成员级鉴权时，应使用后续私有访问客户端，而不是裸公网 TCP。</p></div></div>`
       : `<div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口使用该设备的 HTTP 监听。未填端口时使用分配的 vhost_http_port。</p>${fieldError("custom_domain")}</div>`;
-    const templateFields = draft.type === "tcp" ? `<div class="field full"><label for="tunnel-template">访问模板</label><select id="tunnel-template" name="template_id" data-draft="template_id" ${editing ? "disabled" : ""}><option value="" ${!draft.template_id ? "selected" : ""}>通用 TCP</option><option value="ssh" ${draft.template_id === "ssh" ? "selected" : ""}>SSH · 原生 OpenSSH</option></select>${editing ? `<input type="hidden" name="template_id" value="${escapeHtml(draft.template_id)}">` : ""}</div>${draft.template_id === "ssh" ? `<div class="field full"><label for="username-hint">SSH 用户名提示</label><input id="username-hint" name="username_hint" data-draft="username_hint" maxlength="64" value="${escapeHtml(draft.username_hint)}" placeholder="例如 root 或 nas-admin" aria-invalid="${!!state.tunnelFieldErrors.username_hint}"><p class="field-help">仅生成连接命令，不保存密码、私钥，也不跳过主机指纹核验。</p>${fieldError("username_hint")}</div>` : ""}` : "";
+    const templateFields = renderTemplateFields(draft, editing);
     return `<div class="dialog-header"><div><h2 id="dialog-title">${editing ? "编辑访问通道" : "新建访问通道"}</h2><p>${editing ? "协议保持不变，保存后生成新配置版本" : "选择 HTTP 网站入口或通用 TCP 入口"}</p></div></div><form id="tunnel-form" novalidate><div class="dialog-body"><input type="hidden" name="operation_id" value="${escapeHtml(draft.operation_id)}">
       <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-type">通道类型</label><select id="tunnel-type" name="type" data-draft="type" ${editing ? "disabled" : ""}><option value="http" ${draft.type === "http" ? "selected" : ""}>HTTP 网站 / Web 服务</option><option value="tcp" ${draft.type === "tcp" ? "selected" : ""}>通用 TCP / SSH / RDP</option></select>${editing ? `<input type="hidden" name="type" value="${escapeHtml(draft.type)}">` : ""}</div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="64" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div>${templateFields}${protocolFields}<div class="field full"><span class="zone-label">入口预览</span><span class="code-value" id="public-preview">${escapeHtml(preview)}</span></div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field full"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" placeholder="127.0.0.1 或 ::1" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field full"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" value="${escapeHtml(draft.local_port)}" placeholder="8080" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div><div class="field full"><label for="tunnel-note">备注</label><textarea id="tunnel-note" name="note" data-draft="note" rows="3" placeholder="用途或目标客户端提示">${escapeHtml(draft.note)}</textarea></div></aside></div>
       ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form>`;
@@ -984,6 +1005,7 @@
       template_id: String(get(tunnel, "template_id") || ""),
       template_version: String(get(tunnel, "template_version") || ""),
       username_hint: String(get(tunnel, "username_hint") || ""),
+      display_mode: String(get(tunnel, "display_mode") || ""),
       expected_revision: Number(get(tunnel, "desired_revision", "desiredRevision") || 0),
     } : newTunnelDraft();
     state.showTunnelForm = true;
@@ -1008,6 +1030,7 @@
       template_id: String(data.get("template_id") || ""),
       template_version: String(previous.template_version || ""),
       username_hint: String(data.get("username_hint") || ""),
+      display_mode: String(data.get("display_mode") || previous.display_mode || ""),
       operation_id: String(data.get("operation_id") || previous.operation_id || newOperationID()),
     };
     state.tunnelDraft = draft;
@@ -1033,6 +1056,7 @@
       body.template_id = draft.template_id;
       body.template_version = draft.template_version || "1";
       body.username_hint = draft.username_hint;
+      if (draft.template_id === "rdp") body.display_mode = draft.display_mode || "windowed";
     }
     state.tunnelSubmitting = true;
     renderDialog();
@@ -1259,6 +1283,32 @@
     }
   }
 
+  async function downloadRDPLaunch(appID) {
+    try {
+      const response = await fetch(`${state.baseURL}/api/v1/apps/${encodeURIComponent(appID)}/launch-file?format=rdp`, {
+        headers: { Accept: "application/rdp", Authorization: `Bearer ${state.token}` }, credentials: "same-origin", cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new ApiError(payload?.error?.message || `HTTP ${response.status}`, { status: response.status, code: payload?.error?.code || "http_error" });
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filename = disposition.match(/filename="([A-Za-z0-9._-]+)"/)?.[1] || "yunqiao.rdp";
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("RDP 连接文件已生成", "目标密码和主机身份仍由原生客户端处理。" );
+    } catch (error) {
+      showToast("RDP 文件生成失败", errorDetails(error).message, "error");
+    }
+  }
+
   async function deleteDevice(id) {
     try {
       await apiRequest(`/api/v1/devices/${encodeURIComponent(id)}/delete`, { method: "DELETE" });
@@ -1395,6 +1445,7 @@
     }
     else if (action === "delete-tunnel") deleteTunnel(button.dataset.id);
     else if (action === "toggle-tunnel") toggleTunnel(button.dataset.id);
+    else if (action === "download-rdp") downloadRDPLaunch(button.dataset.id);
     else if (action === "run-diagnostic") runDiagnostic();
     else if (action === "toggle-stage") {
       const stage = Number(button.dataset.stage);
@@ -1443,14 +1494,17 @@
         state.tunnelDraft.template_id = "";
         state.tunnelDraft.template_version = "";
         state.tunnelDraft.username_hint = "";
+        state.tunnelDraft.display_mode = "";
       }
       renderDialog();
       document.querySelector("#tunnel-type").focus();
     }
     else if (event.target.dataset.draft === "template_id") {
       state.tunnelDraft.template_id = event.target.value;
-      state.tunnelDraft.template_version = event.target.value === "ssh" ? "1" : "";
-      if (event.target.value === "ssh" && !state.tunnelDraft.local_port) state.tunnelDraft.local_port = "22";
+      state.tunnelDraft.template_version = ["ssh", "rdp"].includes(event.target.value) ? "1" : "";
+      state.tunnelDraft.display_mode = event.target.value === "rdp" ? (state.tunnelDraft.display_mode || "windowed") : "";
+      if (event.target.value === "ssh" && (!state.tunnelDraft.local_port || state.tunnelDraft.local_port === "3389")) state.tunnelDraft.local_port = "22";
+      if (event.target.value === "rdp" && (!state.tunnelDraft.local_port || state.tunnelDraft.local_port === "22")) state.tunnelDraft.local_port = "3389";
       renderDialog();
       document.querySelector("#tunnel-template")?.focus();
     }

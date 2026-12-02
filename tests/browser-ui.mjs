@@ -129,7 +129,7 @@ const server = http.createServer(async (req, res) => {
         if (fixture.enrollmentError) { apiError(res, 503, 'enrollment_unavailable', '测试：暂时无法生成'); return; }
         json(res, 201, { manager_url: 'https://manager.test', enrollment_id: 'enr_test', secret: 'test-only-secret-not-a-real-credential-0000', expires_at: '2026-11-25T16:00:00Z' }); return;
       }
-      if (route === '/api/v1/app-templates' && req.method === 'GET') { json(res, 200, { templates: [{ id: 'ssh', version: '1', protocol: 'tcp', default_port: 22, fields: [{ name: 'username_hint', type: 'username' }] }] }); return; }
+      if (route === '/api/v1/app-templates' && req.method === 'GET') { json(res, 200, { templates: [{ id: 'ssh', version: '1', protocol: 'tcp', default_port: 22, fields: [{ name: 'username_hint', type: 'username' }] }, { id: 'rdp', version: '1', protocol: 'tcp', default_port: 3389, fields: [{ name: 'display_mode', type: 'select' }] }] }); return; }
       if (route === '/api/v1/tunnels' && req.method === 'GET') { json(res, 200, { tunnels: fixture.tunnels }); return; }
       if (route === '/api/v1/monitor' && req.method === 'GET') { json(res, 200, monitorPayload()); return; }
       const verifyMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)\/verify$/);
@@ -174,6 +174,7 @@ const server = http.createServer(async (req, res) => {
           created.custom_domain = '';
           created.public_endpoint = `127.0.0.1:${created.remote_port}`;
           if (created.template_id === 'ssh') created.launch_command = `ssh -p ${created.remote_port} ${created.username_hint ? `${created.username_hint}@` : ''}127.0.0.1`;
+          if (created.template_id === 'rdp') created.app_id = `app_${created.channel_id.replace(/^ch_/, '')}`;
         }
         fixture.tunnels.push(created); json(res, 201, { channel: created, revision, operation_id }); return;
       }
@@ -182,6 +183,13 @@ const server = http.createServer(async (req, res) => {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
         fixture.devices = fixture.devices.map((item) => item.device_id === revoke[1] ? { ...item, status: 'revoked', relay_instance: { ...item.relay_instance, engine_state: 'stopped' } } : item);
         json(res, 200, { status: 'revoked' }); return;
+      }
+      const rdpLaunch = route.match(/^\/api\/v1\/apps\/([^/]+)\/launch-file$/);
+      if (rdpLaunch && req.method === 'GET') {
+        requests.push({ method: req.method, path: url.pathname, query: url.search, app_id: rdpLaunch[1], authorized: true });
+        const content = Buffer.from('\ufeffscreen mode id:i:2\r\nfull address:s:127.0.0.1:37302\r\nprompt for credentials:i:1\r\n', 'utf16le');
+        res.writeHead(200, { 'Content-Type': 'application/rdp', 'Content-Disposition': 'attachment; filename="yunqiao-test.rdp"', 'Cache-Control': 'no-store' });
+        res.end(content); return;
       }
       if (route === '/api/v1/diagnostics' && ['POST', 'GET'].includes(req.method)) {
         const fullStages = [
@@ -487,6 +495,23 @@ try {
   await check('SSH 危险用户名在前端拒绝且未发送请求', `document.querySelector('#username-hint')?.getAttribute('aria-invalid') === 'true' && !document.querySelector('#task-dialog').open === false`);
   results.push({ name: 'SSH 危险用户名未进入 API 请求', pass: !requests.some((item) => item.body?.name === 'SSH 危险输入') });
   await click('[data-action="cancel-tunnel"]');
+
+  await click('[data-action="new-tunnel"]');
+  await evaluate(`(() => { const type = document.querySelector('#tunnel-type'); type.value = 'tcp'; type.dispatchEvent(new Event('change', { bubbles: true })); const template = document.querySelector('#tunnel-template'); template.value = 'rdp'; template.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await check('RDP 模板默认 3389 并提供显示模式', `document.querySelector('#local-port').value === '3389' && document.querySelector('#display-mode')?.value === 'windowed'`);
+  await setValue('#tunnel-name', 'RDP 模板测试');
+  await setValue('#username-hint', 'HOME\\alice');
+  await setValue('#display-mode', 'fullscreen');
+  await click('#create-tunnel-submit');
+  await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('RDP 模板测试')`);
+  const rdpID = fixture.tunnels.find((item) => item.name === 'RDP 模板测试').channel_id;
+  const rdpPost = requests.filter((item) => item.path === '/api/v1/tunnels' && item.body.name === 'RDP 模板测试').at(-1);
+  results.push({ name: 'RDP 创建保存 TCP、3389、模板版本和全屏偏好', pass: rdpPost?.body.type === 'tcp' && rdpPost?.body.local_port === 3389 && rdpPost?.body.template_version === '1' && rdpPost?.body.display_mode === 'fullscreen' && !!fixture.tunnels.find((item) => item.channel_id === rdpID)?.app_id, value: rdpPost?.body || null });
+  const rdpApp = fixture.tunnels.find((item) => item.channel_id === rdpID).app_id;
+  await check('RDP 通道提供鉴权文件下载入口', `document.querySelector('[data-tunnel-id="${rdpID}"] [data-action="download-rdp"]')?.dataset.id === '${rdpApp}'`);
+  await click(`[data-action="download-rdp"][data-id="${rdpApp}"]`);
+  await waitFor(`document.querySelector('#toast-region').innerText.includes('RDP 连接文件已生成')`);
+  results.push({ name: 'RDP 下载通过同源 Bearer API 获取文件', pass: requests.some((item) => item.app_id === rdpApp && item.path === `/api/v1/apps/${rdpApp}/launch-file` && item.query === '?format=rdp') });
   await shot('manager-tunnels-1440.png');
 
   await click('[data-route="devices"]');

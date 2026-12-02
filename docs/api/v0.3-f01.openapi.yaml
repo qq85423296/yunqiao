@@ -25,10 +25,10 @@ paths:
                       type: object
                       required: [id, version, protocol, default_port, fields]
                       properties:
-                        id: { type: string, enum: [ssh] }
+                        id: { type: string, enum: [ssh, rdp] }
                         version: { type: string }
                         protocol: { type: string, enum: [tcp] }
-                        default_port: { type: integer, enum: [22] }
+                        default_port: { type: integer, enum: [22, 3389] }
                         fields: { type: array, items: { type: object } }
         "401": { $ref: "#/components/responses/Error" }
   /tunnels:
@@ -68,6 +68,30 @@ paths:
         "201": { $ref: "#/components/responses/Mutation" }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /apps/{app_id}/launch-file:
+    get:
+      summary: 下载当前 RDP 应用的 UTF-16LE 连接文件
+      parameters:
+        - name: app_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          required: true
+          schema: { type: string, enum: [rdp] }
+      responses:
+        "200":
+          description: 无密码的安全文件名 RDP 文件
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+            Content-Disposition: { schema: { type: string } }
+          content:
+            application/rdp:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /tunnels/{channel_id}:
     parameters:
       - name: channel_id
@@ -202,9 +226,10 @@ components:
         local_port: { type: integer, minimum: 1, maximum: 65535 }
         custom_domain: { type: string }
         remote_port: { type: integer, minimum: 1, maximum: 65535 }
-        template_id: { type: string, enum: [ssh] }
+        template_id: { type: string, enum: [ssh, rdp] }
         template_version: { type: string }
-        username_hint: { type: string, maxLength: 64, pattern: '^$|^[A-Za-z0-9_][A-Za-z0-9._-]*$' }
+        username_hint: { type: string, maxLength: 64, description: SSH 与 RDP 使用各自的独立校验规则 }
+        display_mode: { type: string, enum: [windowed, fullscreen] }
         app_id: { type: string }
         note: { type: string }
         operation_id: { type: string, maxLength: 128 }
@@ -217,9 +242,10 @@ components:
         local_port: { type: integer, minimum: 1, maximum: 65535 }
         custom_domain: { type: string }
         remote_port: { type: integer, minimum: 1, maximum: 65535 }
-        template_id: { type: string, enum: [ssh] }
+        template_id: { type: string, enum: [ssh, rdp] }
         template_version: { type: string }
-        username_hint: { type: string, maxLength: 64, pattern: '^$|^[A-Za-z0-9_][A-Za-z0-9._-]*$' }
+        username_hint: { type: string, maxLength: 64, description: SSH 与 RDP 使用各自的独立校验规则 }
+        display_mode: { type: string, enum: [windowed, fullscreen] }
         app_id: { type: string }
         note: { type: string }
         operation_id: { type: string, maxLength: 128 }
