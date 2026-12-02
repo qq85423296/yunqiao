@@ -20,7 +20,7 @@ const device = () => ({
   relay_instance: { relay_instance_id: 'relay_test', bind_port: 37100, vhost_http_port: 37200, engine_state: 'not_started', remote_port_range: { start: 37300, end: 37309 } },
   desired_revision: 3, observed_revision: 2, created_at: '2026-11-25T06:00:00Z',
 });
-const tunnel = () => ({ channel_id: 'ch_test', device_id: 'dev_test', name: '测试 HTTP 服务', local_ip: '127.0.0.1', local_port: 8080, custom_domain: 'app.test' });
+const tunnel = () => ({ channel_id: 'ch_test', device_id: 'dev_test', name: '测试 HTTP 服务', type: 'http', local_ip: '127.0.0.1', local_port: 8080, custom_domain: 'app.test', enabled: true, desired_revision: 3, observed_revision: 2 });
 const fixture = {
   devices: [device()], tunnels: [tunnel()], audit: [{ action: 'device.view', actor: 'admin-test', message: '读取测试设备', created_at: '2026-11-25T06:00:00Z', status: 'ok' }],
   enrollmentError: false,
@@ -138,11 +138,23 @@ const server = http.createServer(async (req, res) => {
         fixture.verified[verifyMatch[1]] = probe;
         json(res, 200, probe); return;
       }
+      const toggleMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)\/(enable|disable)$/);
+      if (toggleMatch && req.method === 'POST') {
+        requests.push({ method: req.method, path: url.pathname, body: {}, operation_id: req.headers['idempotency-key'], expected_revision: req.headers['if-match'] });
+        let saved;
+        fixture.tunnels = fixture.tunnels.map((item) => {
+          if ((item.channel_id || item.tunnel_id) !== toggleMatch[1]) return item;
+          saved = { ...item, enabled: toggleMatch[2] === 'enable', desired_revision: Number(item.desired_revision || 0) + 1 };
+          return saved;
+        });
+        json(res, 200, { channel: saved, channels: fixture.tunnels, revision: saved?.desired_revision, operation_id: req.headers['idempotency-key'] }); return;
+      }
       const tunnelMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)$/);
       if (tunnelMatch && req.method === 'PUT') {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
         fixture.tunnels = fixture.tunnels.map((item) => (item.channel_id || item.tunnel_id) === tunnelMatch[1] ? { ...item, ...data } : item);
-        json(res, 200, { channels: fixture.tunnels, revision: 4 }); return;
+        const saved = fixture.tunnels.find((item) => (item.channel_id || item.tunnel_id) === tunnelMatch[1]);
+        json(res, 200, { channel: saved, channels: fixture.tunnels, revision: 4, operation_id: data.operation_id }); return;
       }
       if (tunnelMatch && req.method === 'DELETE') {
         requests.push({ method: req.method, path: url.pathname, body: {} });
@@ -151,9 +163,17 @@ const server = http.createServer(async (req, res) => {
       }
       if (route === '/api/v1/tunnels' && req.method === 'POST') {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
+        if (fixture.tunnelError === 'port_conflict') { apiError(res, 409, 'port_conflict', '测试：TCP 端口已被占用'); return; }
         if (fixture.tunnelError) { apiError(res, 422, 'custom_domain_conflict', '测试：域名已被使用'); return; }
-        const created = { tunnel_id: `tun_${fixture.tunnels.length + 1}`, ...data };
-        fixture.tunnels.push(created); json(res, 201, created); return;
+        const { operation_id, expected_revision, ...fields } = data;
+        const revision = Number(expected_revision || 0) + 1;
+        const created = { channel_id: `ch_created_${fixture.tunnels.length + 1}`, ...fields, enabled: true, desired_revision: revision, observed_revision: Number(expected_revision || 0) };
+        if (created.type === 'tcp') {
+          if (!created.remote_port) created.remote_port = 37300 + fixture.tunnels.filter((item) => item.type === 'tcp').length;
+          created.custom_domain = '';
+          created.public_endpoint = `127.0.0.1:${created.remote_port}`;
+        }
+        fixture.tunnels.push(created); json(res, 201, { channel: created, revision, operation_id }); return;
       }
       const revoke = route.match(/^\/api\/v1\/devices\/([^/]+)\/revoke$/);
       if (revoke && req.method === 'POST') {
@@ -377,7 +397,7 @@ try {
   await waitFor(`document.querySelector('#app-shell').innerText.includes('新建测试服务') && !document.querySelector('#task-dialog').open`);
   await check('新建成功后页面层提示可见', `document.querySelector('#toast-region').innerText.includes('访问通道已创建') && !document.querySelector('#task-dialog .dialog-toast-region .toast')`);
   const tunnelPost = requests.find((item) => item.path === '/api/v1/tunnels' && !fixture.tunnelError && item.body.name === '新建测试服务');
-  results.push({ name: '通道 POST 使用正式五字段并规范化域名', pass: !!tunnelPost && JSON.stringify(Object.keys(tunnelPost.body).sort()) === JSON.stringify(['custom_domain','device_id','local_ip','local_port','name']) && tunnelPost.body.custom_domain === 'new.example.com' && tunnelPost.body.local_port === 8096, value: tunnelPost ? { fields: Object.keys(tunnelPost.body).sort(), custom_domain: tunnelPost.body.custom_domain, local_port: tunnelPost.body.local_port } : null });
+  results.push({ name: '通道 POST 使用协议及事务字段并规范化域名', pass: !!tunnelPost && JSON.stringify(Object.keys(tunnelPost.body).sort()) === JSON.stringify(['custom_domain','device_id','expected_revision','local_ip','local_port','name','note','operation_id','type']) && tunnelPost.body.custom_domain === 'new.example.com' && tunnelPost.body.local_port === 8096 && tunnelPost.body.type === 'http' && tunnelPost.body.operation_id.startsWith('op_'), value: tunnelPost ? { fields: Object.keys(tunnelPost.body).sort(), custom_domain: tunnelPost.body.custom_domain, local_port: tunnelPost.body.local_port } : null });
   await check('创建后公网 URL 使用实例 vhost 端口且未验证', `document.querySelector('#main-content').innerText.includes('new.example.com:37200') && document.querySelector('#main-content').innerText.includes('未外部验证')`);
   await check('通道列表使用紧凑单行且操作完整', `document.querySelector('.tunnel-table') && !document.querySelector('.tunnel-item') && document.querySelectorAll('[data-action="edit-tunnel"]').length >= 1 && document.querySelectorAll('[data-action="delete-tunnel"]').length >= 1`);
   await click('[data-action="new-tunnel"]');
@@ -411,6 +431,39 @@ try {
   await waitFor(`!document.querySelector('#main-content').innerText.includes('IP 端口测试服务')`);
   const deletePost = requests.find((item) => item.path === `/api/v1/tunnels/${editID}` && item.method === 'DELETE');
   results.push({ name: '删除通道通过 DELETE 移除配置', pass: !!deletePost && !fixture.tunnels.some((item) => (item.channel_id || item.tunnel_id) === editID), value: deletePost || null });
+
+  await click('[data-action="new-tunnel"]');
+  await evaluate(`(() => { const select = document.querySelector('#tunnel-type'); select.value = 'tcp'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await check('TCP 表单显示远端端口且不要求 HTTP 域名', `!!document.querySelector('#remote-port') && !document.querySelector('#custom-domain') && document.querySelector('#public-preview').innerText.includes('自动分配')`);
+  await setValue('#tunnel-name', 'TCP SSH 测试');
+  await setValue('#local-ip', '::1');
+  await setValue('#local-port', '22');
+  await click('#create-tunnel-submit');
+  await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('TCP SSH 测试')`);
+  const tcpID = fixture.tunnels.find((item) => item.name === 'TCP SSH 测试').channel_id;
+  const tcpPost = requests.filter((item) => item.path === '/api/v1/tunnels' && item.body.name === 'TCP SSH 测试').at(-1);
+  results.push({ name: 'TCP 自动分配由后端返回且不提交伪造端口', pass: tcpPost?.body.type === 'tcp' && !Object.hasOwn(tcpPost.body, 'remote_port') && fixture.tunnels.find((item) => item.channel_id === tcpID)?.remote_port === 37300, value: tcpPost?.body || null });
+  await check('TCP 列表显示主机端口且不生成 HTTP 链接', `(() => { const row = document.querySelector('[data-tunnel-id="${tcpID}"]'); return row && row.innerText.includes('127.0.0.1:37300') && row.querySelectorAll('a.public-address').length === 0; })()`);
+  await click(`[data-action="toggle-tunnel"][data-id="${tcpID}"]`);
+  await waitFor(`document.querySelector('[data-tunnel-id="${tcpID}"]')?.innerText.includes('已停用')`);
+  const disablePost = requests.find((item) => item.path === `/api/v1/tunnels/${tcpID}/disable`);
+  results.push({ name: 'TCP 停用携带幂等键和版本 CAS', pass: disablePost?.operation_id?.startsWith('op_') && disablePost?.expected_revision !== undefined && fixture.tunnels.find((item) => item.channel_id === tcpID)?.enabled === false, value: disablePost || null });
+  await click(`[data-action="toggle-tunnel"][data-id="${tcpID}"]`);
+  await waitFor(`document.querySelector('[data-tunnel-id="${tcpID}"]')?.innerText.includes('未外部验证')`);
+  results.push({ name: 'TCP 可重新启用并保留原分配端口', pass: fixture.tunnels.find((item) => item.channel_id === tcpID)?.enabled === true && fixture.tunnels.find((item) => item.channel_id === tcpID)?.remote_port === 37300 });
+
+  await click('[data-action="new-tunnel"]');
+  await evaluate(`(() => { const select = document.querySelector('#tunnel-type'); select.value = 'tcp'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await setValue('#tunnel-name', 'TCP 冲突保留');
+  await setValue('#local-port', '22');
+  await setValue('#remote-port', '37300');
+  fixture.tunnelError = 'port_conflict';
+  await click('#create-tunnel-submit');
+  await waitFor(`document.querySelector('#tunnel-form-error')?.innerText.includes('port_conflict')`);
+  const conflictPreserved = await evaluate(`document.querySelector('#tunnel-name').value === 'TCP 冲突保留' && document.querySelector('#remote-port').value === '37300'`);
+  results.push({ name: 'TCP 409 后保留输入且不新增通道', pass: conflictPreserved === true && !fixture.tunnels.some((item) => item.name === 'TCP 冲突保留'), value: conflictPreserved });
+  fixture.tunnelError = false;
+  await click('[data-action="cancel-tunnel"]');
   await shot('manager-tunnels-1440.png');
 
   await click('[data-route="devices"]');

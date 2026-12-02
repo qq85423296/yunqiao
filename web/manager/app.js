@@ -37,7 +37,7 @@
     showTunnelForm: false,
     editingTunnelId: null,
     tunnelSubmitting: false,
-    tunnelDraft: { device_id: "", name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" },
+    tunnelDraft: newTunnelDraft(),
     tunnelFieldErrors: {},
     tunnelFormError: null,
     notice: null,
@@ -99,6 +99,21 @@
   function valueOrMissing(value) { return value === undefined || value === null || value === "" ? "未提供" : String(value); }
   function boolValue(value) { return value === true || value === "true" || value === 1; }
 
+  function newOperationID() {
+    const random = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    return `op_${random}`;
+  }
+
+  function newTunnelDraft() {
+    return { device_id: "", name: "", type: "http", local_ip: "127.0.0.1", local_port: "", custom_domain: "", remote_port: "", note: "", operation_id: newOperationID() };
+  }
+
+  function tunnelType(tunnel) { return String(get(tunnel, "type", "channel_type") || "http").toLowerCase(); }
+  function formatHostPort(host, port) {
+    const text = valueOrMissing(host);
+    return `${text.includes(":") && !text.startsWith("[") ? `[${text}]` : text}:${valueOrMissing(port)}`;
+  }
+
   function formatDate(value) {
     if (!value) return "未提供";
     const date = new Date(value);
@@ -113,8 +128,8 @@
     return parsed.href.replace(/\/$/, "");
   }
 
-  async function apiRequest(path, { method = "GET", body, token, auth = true, signal, timeout = 20000 } = {}) {
-    const headers = { Accept: "application/json" };
+  async function apiRequest(path, { method = "GET", body, token, auth = true, signal, timeout = 20000, headers: extraHeaders = {} } = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     const presentedToken = token !== undefined ? token : state.token;
     if (auth && presentedToken) headers.Authorization = `Bearer ${presentedToken}`;
     const options = { method, headers, credentials: "same-origin", cache: "no-store" };
@@ -470,6 +485,7 @@
   }
 
   function publicUrlFor(tunnel) {
+    if (tunnelType(tunnel) !== "http") return "";
     const device = deviceFor(tunnel);
     const relay = relayFor(device);
     const relayPort = get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort");
@@ -490,16 +506,35 @@
     } catch (_) { return ""; }
   }
 
+  function publicEndpointFor(tunnel) {
+    if (tunnelType(tunnel) === "http") return publicUrlFor(tunnel);
+    const supplied = String(get(tunnel, "public_endpoint", "publicEndpoint") || "");
+    if (supplied) return supplied;
+    const port = Number(get(tunnel, "remote_port", "remotePort") || 0);
+    if (!port) return "";
+    let host = "";
+    try { host = new URL(state.baseURL).hostname; } catch (_) { return ""; }
+    return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+  }
+
   function tunnelStatus(tunnel) {
     const probe = get(tunnel, "external_probe", "externalProbe");
     const verified = get(tunnel, "external_verified", "externalVerified", "reachable");
-    if (boolValue(get(tunnel, "revoked")) || get(tunnel, "enabled") === false) return statusPill("neutral", "已停用", "stop");
-    if (verified === false || get(probe, "reachable") === false || ["failed", "error", "unreachable"].includes(String(get(probe, "status") || "").toLowerCase())) return statusPill("error", "外部不可达", "error");
+    const stateValue = String(get(tunnel, "state") || "").toLowerCase();
+    if (boolValue(get(tunnel, "revoked")) || get(tunnel, "enabled") === false || stateValue === "disabled") return statusPill("neutral", "已停用", "stop");
+    if (verified === false || get(probe, "reachable") === false || ["failed", "error", "unreachable"].includes(String(get(probe, "status") || "").toLowerCase()) || stateValue === "failed") return statusPill("error", "外部不可达或配置失败", "error");
+    if (stateValue === "conflict") return statusPill("error", "端口冲突", "error");
     if (boolValue(verified) || get(probe, "reachable") === true) return statusPill("success", "外部已验证", "check");
+    if (["applying", "allocating"].includes(stateValue)) return statusPill("warning", "正在下发", "clock");
     return statusPill("neutral", "未外部验证", "clock");
   }
 
   function renderPublicAddress(tunnel) {
+    if (tunnelType(tunnel) === "tcp") {
+      const endpoint = publicEndpointFor(tunnel);
+      if (!endpoint) return `<span class="cell-stack"><strong>TCP 公网端口待分配</strong><small>保存后由设备端口池分配</small></span>`;
+      return `<div class="cell-stack"><span class="code-value">${escapeHtml(endpoint)}</span><small>原生 TCP 客户端入口 · 不是 HTTP 链接</small></div>`;
+    }
     const url = publicUrlFor(tunnel);
     if (!url) return `<span class="cell-stack"><strong>公网 URL 待配置数据</strong><small>需要规范化域名和实例 vhost_http_port</small></span>`;
     return `<div class="cell-stack"><a class="public-address" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(url)}">${escapeHtml(url)}</a><small>${publicEntryParts(get(tunnel, "custom_domain", "customDomain")).port ? "自定义公网入口 · 请确认已映射到实例端口" : "实例 HTTP 入口"} · 未执行外部探测时不可视为可用</small></div>`;
@@ -522,11 +557,11 @@
     };
     const externalVerified = boolValue(get(tunnel, "external_verified", "externalVerified")) || get(probe, "reachable") === true;
     return [
-      { name: "本地服务", detail: `${valueOrMissing(get(tunnel, "local_ip", "localIP"))}:${valueOrMissing(get(tunnel, "local_port", "localPort"))}`, icon: "device", tone: tone(localStatus), label: localStatus || "未验证" },
+      { name: "本地服务", detail: formatHostPort(get(tunnel, "local_ip", "localIP"), get(tunnel, "local_port", "localPort")), icon: "device", tone: tone(localStatus), label: localStatus || "未验证" },
       { name: "本地连接器", detail: valueOrMissing(get(device, "name")), icon: "route", tone: tone(management), label: management || "状态未上报" },
       { name: "专属实例", detail: valueOrMissing(get(relay, "relay_instance_id", "relayInstanceId", "id")), icon: "server", tone: tone(engine), label: statusText(engine) },
-      { name: "通道注册", detail: "HTTP", icon: "tunnels", tone: tone(registration), label: registration || "注册未上报" },
-      { name: "公网入口", detail: publicUrlFor(tunnel) || "地址未完整", icon: "external", tone: externalVerified ? "complete" : (get(probe, "reachable") === false || ["failed", "error", "unreachable", "timeout"].includes(externalStatus) ? "error" : "pending"), label: externalVerified ? "外部已验证" : (externalStatus || "未外部验证") },
+      { name: "通道注册", detail: tunnelType(tunnel).toUpperCase(), icon: "tunnels", tone: tone(registration), label: registration || "注册未上报" },
+      { name: "公网入口", detail: publicEndpointFor(tunnel) || "地址未完整", icon: "external", tone: externalVerified ? "complete" : (get(probe, "reachable") === false || ["failed", "error", "unreachable", "timeout"].includes(externalStatus) ? "error" : "pending"), label: externalVerified ? "外部已验证" : (externalStatus || "未外部验证") },
     ];
   }
 
@@ -537,7 +572,7 @@
 
   function renderJourneyPanel(tunnel) {
     const device = deviceFor(tunnel);
-    return `<section class="panel journey-panel"><div class="panel-header"><div class="journey-title"><div><h2>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</h2><p>${escapeHtml(valueOrMissing(get(device, "name")))} · HTTP 访问通道</p></div>${tunnelStatus(tunnel)}</div><button class="text-button" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(tunnel))}">状态监测${icon("arrow")}</button></div>${renderJourney(tunnel)}<div class="journey-evidence"><p><strong>状态边界：</strong>节点仅在 API 提供对应证据时显示通过；公网入口必须由外部探测单独验证。</p>${publicUrlFor(tunnel) ? `<button class="text-button" data-action="copy" data-value="${escapeHtml(publicUrlFor(tunnel))}" data-label="公网地址">${icon("copy")}复制公网地址</button>` : ""}</div></section>`;
+    return `<section class="panel journey-panel"><div class="panel-header"><div class="journey-title"><div><h2>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</h2><p>${escapeHtml(valueOrMissing(get(device, "name")))} · ${escapeHtml(tunnelType(tunnel).toUpperCase())} 访问通道</p></div>${tunnelStatus(tunnel)}</div><button class="text-button" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(tunnel))}">状态监测${icon("arrow")}</button></div>${renderJourney(tunnel)}<div class="journey-evidence"><p><strong>状态边界：</strong>节点仅在 API 提供对应证据时显示通过；公网入口必须由外部探测单独验证。</p>${publicEndpointFor(tunnel) ? `<button class="text-button" data-action="copy" data-value="${escapeHtml(publicEndpointFor(tunnel))}" data-label="公网地址">${icon("copy")}复制公网地址</button>` : ""}</div></section>`;
   }
 
   function renderAudit(limit = 6) {
@@ -566,7 +601,7 @@
   function renderAttention(tunnel) {
     if (!tunnel) return "";
     const failed = journeyFor(tunnel).find((node) => node.tone === "error");
-    const publicURL = publicUrlFor(tunnel);
+    const publicURL = publicEndpointFor(tunnel);
     return `<section class="panel"><div class="panel-header"><div><h2>需要处理</h2><p>1 项异常</p></div></div><div class="issue"><span class="issue-icon">${icon("warning")}</span><div class="issue-content"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))} · ${escapeHtml(failed?.name || "状态异常")}</strong><p>${escapeHtml(publicURL || "公网地址未完整")} · ${escapeHtml(statusText(failed?.label || "需要处理"))}</p></div><div class="issue-actions"><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(tunnel))}">${icon("pulse")}状态监测</button></div></div></section>`;
   }
 
@@ -613,7 +648,7 @@
     const cards = [
       ["今日输入", formatBytes(get(totals, "today_in", "todayIn")), "所有实例真实计数"],
       ["今日输出", formatBytes(get(totals, "today_out", "todayOut")), "所有实例真实计数"],
-      ["外部验证通过", `${verified} / ${channels.length}`, "由 VPS 实际 HTTP 探测"],
+      ["外部验证通过", `${verified} / ${channels.length}`, "由 VPS 执行 HTTP/TCP 探测"],
       ["自动复检", "60 秒", "失败也会显示原因"],
     ];
     return `<section class="monitor-stats">${cards.map(([label, value, note]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></div>`).join("")}</section>`;
@@ -634,7 +669,7 @@
   }
 
   function renderVerificationPanel(channels) {
-    return `<section class="panel"><div class="panel-header"><div><h2>自动验证</h2><p>VPS 每 60 秒向公网地址发起真实请求</p></div></div><div class="verification-list">${channels.map((channel) => {
+    return `<section class="panel"><div class="panel-header"><div><h2>自动验证</h2><p>VPS 每 60 秒执行真实 HTTP 请求或 TCP 连接</p></div></div><div class="verification-list">${channels.map((channel) => {
       const id = String(get(channel, "channel_id", "channelId") || "");
       const probe = monitorProbe(channel);
       const statusCode = get(probe, "status_code", "statusCode");
@@ -655,22 +690,36 @@
       <div class="content-grid"><div class="stack">${renderTrafficChart(channels)}</div><aside class="side-stack stack">${renderVerificationPanel(channels)}</aside></div></section>`;
   }
 
+  function tunnelAddressMarkup(tunnel) {
+    const endpoint = publicEndpointFor(tunnel);
+    if (!endpoint) return `<span class="code-value">${tunnelType(tunnel) === "tcp" ? "保存后自动分配端口" : "公网地址未完整"}</span>`;
+    if (tunnelType(tunnel) === "http") return `<a class="public-address" href="${escapeHtml(endpoint)}" target="_blank" rel="noopener noreferrer">${escapeHtml(endpoint)}</a>`;
+    return `<span class="code-value" title="原生 TCP 客户端入口">${escapeHtml(endpoint)}</span>`;
+  }
+
+  function tunnelActionButtons(tunnel) {
+    const id = tunnelId(tunnel);
+    const endpoint = publicEndpointFor(tunnel);
+    const enabled = get(tunnel, "enabled") !== false;
+    return `<button class="button button-small" data-action="copy" data-value="${escapeHtml(endpoint)}" data-label="公网地址" ${endpoint ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="toggle-tunnel" data-id="${escapeHtml(id)}">${enabled ? "停用" : "启用"}</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button>`;
+  }
+
   function renderTunnelCollection(tunnels, includeEmptyAction = true) {
     const resource = state.resources.tunnels;
     if (resource.loading) return loadingBlock("正在读取访问通道");
     if (resource.error) return errorBanner(resource.error, "refresh-tunnels");
-    if (!tunnels.length) return emptyState("tunnels", state.tunnelQuery ? "没有匹配的访问通道" : "暂无访问通道", state.tunnelQuery ? "请更换搜索关键词。" : "创建后，列表只展示后端返回的配置与状态。", includeEmptyAction && !state.tunnelQuery ? `<button class="button button-secondary" data-action="new-tunnel">${icon("plus")}创建 HTTP 通道</button>` : "");
+    if (!tunnels.length) return emptyState("tunnels", state.tunnelQuery ? "没有匹配的访问通道" : "暂无访问通道", state.tunnelQuery ? "请更换搜索关键词。" : "可创建 HTTP 网站入口或通用 TCP 原生客户端入口。", includeEmptyAction && !state.tunnelQuery ? `<button class="button button-secondary" data-action="new-tunnel">${icon("plus")}创建访问通道</button>` : "");
     const rows = tunnels.map((tunnel) => {
       const device = deviceFor(tunnel);
       const id = tunnelId(tunnel);
-      const publicURL = publicUrlFor(tunnel);
-      return `<tr data-tunnel-id="${escapeHtml(id)}"><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong><a class="public-address" href="${escapeHtml(publicURL)}" target="_blank" rel="noopener noreferrer">${escapeHtml(publicURL || "公网地址未完整")}</a></div></td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(valueOrMissing(get(tunnel, "local_ip", "localIP")))}:${escapeHtml(valueOrMissing(get(tunnel, "local_port", "localPort")))}</small></div></td><td>${tunnelStatus(tunnel)}</td><td><div class="row-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(publicURL)}" data-label="公网地址" ${publicURL ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button></div></td></tr>`;
+      const desired = get(tunnel, "desired_revision", "desiredRevision");
+      const observed = get(tunnel, "observed_revision", "observedRevision");
+      return `<tr data-tunnel-id="${escapeHtml(id)}"><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong><small>${escapeHtml(tunnelType(tunnel).toUpperCase())}</small>${tunnelAddressMarkup(tunnel)}</div></td><td><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong><small>${escapeHtml(formatHostPort(get(tunnel, "local_ip", "localIP"), get(tunnel, "local_port", "localPort")))}</small><small>要求 ${escapeHtml(valueOrMissing(desired))} / 实际 ${escapeHtml(valueOrMissing(observed))}</small></div></td><td>${tunnelStatus(tunnel)}</td><td><div class="row-actions">${tunnelActionButtons(tunnel)}</div></td></tr>`;
     }).join("");
     const cards = tunnels.map((tunnel) => {
       const device = deviceFor(tunnel);
       const id = tunnelId(tunnel);
-      const publicURL = publicUrlFor(tunnel);
-      return `<article class="data-card" data-tunnel-id="${escapeHtml(id)}"><div class="data-card-top"><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong><a class="public-address" href="${escapeHtml(publicURL)}" target="_blank" rel="noopener noreferrer">${escapeHtml(publicURL || "公网地址未完整")}</a></div>${tunnelStatus(tunnel)}</div><div class="data-card-meta"><div><span>所属设备</span><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong></div><div><span>本地服务</span><strong>${escapeHtml(valueOrMissing(get(tunnel, "local_ip", "localIP")))}:${escapeHtml(valueOrMissing(get(tunnel, "local_port", "localPort")))}</strong></div></div><div class="data-card-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(publicURL)}" data-label="公网地址" ${publicURL ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button></div></article>`;
+      return `<article class="data-card" data-tunnel-id="${escapeHtml(id)}"><div class="data-card-top"><div class="cell-stack"><strong>${escapeHtml(valueOrMissing(get(tunnel, "name")))}</strong>${tunnelAddressMarkup(tunnel)}</div>${tunnelStatus(tunnel)}</div><div class="data-card-meta"><div><span>所属设备</span><strong>${escapeHtml(valueOrMissing(get(device, "name")))}</strong></div><div><span>协议 / 本地服务</span><strong>${escapeHtml(tunnelType(tunnel).toUpperCase())} · ${escapeHtml(formatHostPort(get(tunnel, "local_ip", "localIP"), get(tunnel, "local_port", "localPort")))}</strong></div><div><span>配置版本</span><strong>要求 ${escapeHtml(valueOrMissing(get(tunnel, "desired_revision")))} / 实际 ${escapeHtml(valueOrMissing(get(tunnel, "observed_revision")))}</strong></div></div><div class="data-card-actions">${tunnelActionButtons(tunnel)}</div></article>`;
     }).join("");
     return `<div class="table-wrap desktop-data-table"><table class="data-table tunnel-table"><thead><tr><th>通道与公网入口</th><th>远程归属 / 本地服务</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>${rows}</tbody></table></div><div class="mobile-data-list">${cards}</div>`;
   }
@@ -705,12 +754,23 @@
     const errors = {};
     if (!draft.device_id) errors.device_id = "请选择归属设备。";
     if (!draft.name.trim()) errors.name = "请输入通道名称。";
-    else if ([...draft.name.trim()].length > 128) errors.name = "通道名称不能超过 128 个字符。";
+    else if ([...draft.name.trim()].length > 64) errors.name = "通道名称不能超过 64 个字符。";
     if (!validIP(draft.local_ip)) errors.local_ip = "请输入有效的 IPv4 或 IPv6 地址。";
     const port = Number(draft.local_port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) errors.local_port = "本地端口必须是 1–65535 的整数。";
-    try { draft.custom_domain = normalizeDomain(draft.custom_domain); }
-    catch (error) { errors.custom_domain = error.message; }
+    if (draft.type === "tcp") {
+      draft.custom_domain = "";
+      if (String(draft.remote_port || "").trim()) {
+        const remotePort = Number(draft.remote_port);
+        if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) errors.remote_port = "公网端口必须是 1–65535 的整数。";
+        const device = state.devices.find((item) => deviceId(item) === draft.device_id);
+        const range = get(relayFor(device), "remote_port_range") || {};
+        if (!errors.remote_port && range.start && (remotePort < range.start || remotePort > range.end)) errors.remote_port = `指定端口必须位于设备池 ${range.start}–${range.end}。`;
+      }
+    } else {
+      try { draft.custom_domain = normalizeDomain(draft.custom_domain); }
+      catch (error) { errors.custom_domain = error.message; }
+    }
     return errors;
   }
 
@@ -722,6 +782,12 @@
     const draft = state.tunnelDraft;
     const device = state.devices.find((item) => deviceId(item) === draft.device_id) || state.devices[0];
     const relay = relayFor(device);
+    if (draft.type === "tcp") {
+      const remotePort = String(draft.remote_port || "").trim() || "自动分配";
+      let host = "中转主机";
+      try { host = new URL(state.baseURL).hostname; } catch (_) { /* 配置未完成 */ }
+      return `${host.includes(":") ? `[${host}]` : host}:${remotePort} · 原生 TCP 客户端`;
+    }
     const port = get(relay, "vhost_http_port", "vhostHTTPPort", "vhostHttpPort");
     let normalized = "";
     try { normalized = normalizeDomain(draft.custom_domain); } catch (_) { /* 输入尚未完整 */ }
@@ -737,9 +803,14 @@
     const editing = Boolean(state.editingTunnelId);
     const selectableDevices = editing ? state.devices : activeDevices();
     if (!draft.device_id && selectableDevices.length) draft.device_id = deviceId(selectableDevices[0]);
+    const device = state.devices.find((item) => deviceId(item) === draft.device_id) || selectableDevices[0];
+    const range = get(relayFor(device), "remote_port_range") || {};
     const preview = tunnelPreview();
-    return `<div class="dialog-header"><div><h2 id="dialog-title">${editing ? "编辑访问通道" : "新建访问通道"}</h2><p>${editing ? "保存后重新下发配置" : "公网与本地服务配置"}</p></div></div><form id="tunnel-form" novalidate><div class="dialog-body"><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>只提交正式契约字段</strong><p>device_id、name、local_ip、local_port、custom_domain。支持域名、IP 或 IP:端口；未指定端口时使用所属实例的 vhost_http_port。</p></div></div>
-      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="128" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div><div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口就是该设备 frps 的 vhost 监听端口；未填端口时使用分配端口。预览：<span class="code-value" id="public-preview">${escapeHtml(preview)}</span></p>${fieldError("custom_domain")}</div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" inputmode="decimal" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" step="1" value="${escapeHtml(draft.local_port)}" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div></aside></div></div></div>
+    const protocolFields = draft.type === "tcp"
+      ? `<div class="field full"><label for="remote-port">公网 TCP 端口</label><input id="remote-port" name="remote_port" data-draft="remote_port" inputmode="numeric" type="number" min="1" max="65535" value="${escapeHtml(draft.remote_port)}" placeholder="留空自动分配" aria-invalid="${!!state.tunnelFieldErrors.remote_port}"><p class="field-help">设备可用池：${escapeHtml(valueOrMissing(range.start))}–${escapeHtml(valueOrMissing(range.end))}。留空自动选择，指定端口发生竞争时最多一条成功。</p>${fieldError("remote_port")}</div><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>原生 TCP 公开入口</strong><p>目标服务自行负责身份认证。需要云桥成员级鉴权时，应使用后续私有访问客户端，而不是裸公网 TCP。</p></div></div>`
+      : `<div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口使用该设备的 HTTP 监听。未填端口时使用分配的 vhost_http_port。</p>${fieldError("custom_domain")}</div>`;
+    return `<div class="dialog-header"><div><h2 id="dialog-title">${editing ? "编辑访问通道" : "新建访问通道"}</h2><p>${editing ? "协议保持不变，保存后生成新配置版本" : "选择 HTTP 网站入口或通用 TCP 入口"}</p></div></div><form id="tunnel-form" novalidate><div class="dialog-body"><input type="hidden" name="operation_id" value="${escapeHtml(draft.operation_id)}">
+      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-type">通道类型</label><select id="tunnel-type" name="type" data-draft="type" ${editing ? "disabled" : ""}><option value="http" ${draft.type === "http" ? "selected" : ""}>HTTP 网站 / Web 服务</option><option value="tcp" ${draft.type === "tcp" ? "selected" : ""}>通用 TCP / SSH / RDP</option></select>${editing ? `<input type="hidden" name="type" value="${escapeHtml(draft.type)}">` : ""}</div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="64" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div>${protocolFields}<div class="field full"><span class="zone-label">入口预览</span><span class="code-value" id="public-preview">${escapeHtml(preview)}</span></div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field full"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" placeholder="127.0.0.1 或 ::1" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field full"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" value="${escapeHtml(draft.local_port)}" placeholder="8080" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div><div class="field full"><label for="tunnel-note">备注</label><textarea id="tunnel-note" name="note" data-draft="note" rows="3" placeholder="用途或目标客户端提示">${escapeHtml(draft.note)}</textarea></div></aside></div>
       ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form>`;
   }
 
@@ -895,12 +966,17 @@
     if (!state.devices.length && !state.resources.devices.loading) loadResource("devices");
     state.editingTunnelId = tunnel ? tunnelId(tunnel) : null;
     state.tunnelDraft = tunnel ? {
+      ...newTunnelDraft(),
       device_id: String(get(tunnel, "device_id", "deviceId") || ""),
       name: String(get(tunnel, "name") || ""),
+      type: tunnelType(tunnel),
       local_ip: String(get(tunnel, "local_ip", "localIP") || "127.0.0.1"),
       local_port: String(get(tunnel, "local_port", "localPort") || ""),
       custom_domain: String(get(tunnel, "custom_domain", "customDomain") || ""),
-    } : { device_id: "", name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" };
+      remote_port: String(get(tunnel, "remote_port", "remotePort") || ""),
+      note: String(get(tunnel, "note") || ""),
+      expected_revision: Number(get(tunnel, "desired_revision", "desiredRevision") || 0),
+    } : newTunnelDraft();
     state.showTunnelForm = true;
     state.tunnelFormError = null;
     state.tunnelFieldErrors = {};
@@ -909,12 +985,18 @@
 
   async function submitTunnel(form) {
     const data = new FormData(form);
+    const previous = state.tunnelDraft;
     const draft = {
+      ...previous,
       device_id: String(data.get("device_id") || ""),
       name: String(data.get("name") || "").trim(),
+      type: String(data.get("type") || "http"),
       local_ip: String(data.get("local_ip") || "").trim(),
       local_port: String(data.get("local_port") || ""),
       custom_domain: String(data.get("custom_domain") || ""),
+      remote_port: String(data.get("remote_port") || ""),
+      note: String(data.get("note") || ""),
+      operation_id: String(data.get("operation_id") || previous.operation_id || newOperationID()),
     };
     state.tunnelDraft = draft;
     state.tunnelFieldErrors = validateTunnelDraft(draft);
@@ -926,22 +1008,32 @@
       return;
     }
     const editing = Boolean(state.editingTunnelId);
+    const device = state.devices.find((item) => deviceId(item) === draft.device_id);
+    const expectedRevision = editing ? Number(previous.expected_revision || 0) : Number(get(device, "desired_revision", "desiredRevision") || 0);
+    const body = {
+      device_id: draft.device_id, name: draft.name, type: draft.type,
+      local_ip: draft.local_ip, local_port: Number(draft.local_port),
+      custom_domain: draft.custom_domain, note: draft.note,
+      operation_id: draft.operation_id, expected_revision: expectedRevision,
+    };
+    if (draft.type === "tcp" && String(draft.remote_port || "").trim()) body.remote_port = Number(draft.remote_port);
     state.tunnelSubmitting = true;
     renderDialog();
     try {
-      const request = editing
-        ? { method: "PUT", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } }
-        : { method: "POST", body: { device_id: draft.device_id, name: draft.name, local_ip: draft.local_ip, local_port: Number(draft.local_port), custom_domain: draft.custom_domain } };
-      const response = await apiRequest(editing ? `/api/v1/tunnels/${encodeURIComponent(state.editingTunnelId)}` : "/api/v1/tunnels", request);
-      if (editing) {
-        state.tunnels = state.tunnels.map((item) => tunnelId(item) === state.editingTunnelId ? { ...item, ...draft, local_port: Number(draft.local_port), enabled: true } : item);
-      } else if (response?.channel) {
-        state.tunnels = [...state.tunnels, response.channel];
+      const response = await apiRequest(editing ? `/api/v1/tunnels/${encodeURIComponent(state.editingTunnelId)}` : "/api/v1/tunnels", {
+        method: editing ? "PUT" : "POST", body,
+        headers: { "Idempotency-Key": draft.operation_id, "If-Match": String(expectedRevision) },
+      });
+      const saved = response?.channel || response?.channels?.find((item) => tunnelId(item) === state.editingTunnelId);
+      if (editing && saved) {
+        state.tunnels = state.tunnels.map((item) => tunnelId(item) === state.editingTunnelId ? { ...item, ...saved } : item);
+      } else if (saved) {
+        state.tunnels = [...state.tunnels, saved];
       }
       state.showTunnelForm = false;
       state.editingTunnelId = null;
-      state.tunnelDraft = { device_id: draft.device_id, name: "", local_ip: "127.0.0.1", local_port: "", custom_domain: "" };
-      state.notice = { tone: "success", title: editing ? "访问通道修改已保存" : "访问通道创建请求已成功", message: "后端已接受配置。公网 HTTP 入口仍需外部探测，当前不能据此宣称可用。" };
+      state.tunnelDraft = newTunnelDraft();
+      state.notice = { tone: "success", title: editing ? "访问通道修改已保存" : "访问通道创建请求已成功", message: `后端已接受配置 revision ${Number(response?.revision || 0)}。配置生效与公网可达仍需分别验证。` };
       closeTaskDialog();
       state.route = "tunnels";
       history.replaceState(null, "", "#tunnels");
@@ -967,13 +1059,31 @@
     }
   }
 
+  async function toggleTunnel(id) {
+    const tunnel = state.tunnels.find((item) => tunnelId(item) === id);
+    if (!tunnel) return;
+    const enabled = get(tunnel, "enabled") !== false;
+    const action = enabled ? "disable" : "enable";
+    const operation = newOperationID();
+    const revision = Number(get(tunnel, "desired_revision", "desiredRevision") || 0);
+    try {
+      await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}/${action}`, {
+        method: "POST", headers: { "Idempotency-Key": operation, "If-Match": String(revision) },
+      });
+      showToast(enabled ? "停用配置已提交" : "启用配置已提交", "页面将重新读取实际生效和外部验证状态。");
+      await Promise.all([loadResource("tunnels"), loadResource("devices"), loadMonitor()]);
+    } catch (error) {
+      showToast("状态变更失败", errorDetails(error).message, "error");
+    }
+  }
+
   async function deleteTunnel(id) {
     const tunnel = state.tunnels.find((item) => tunnelId(item) === id);
     if (!tunnel || !id) return;
     const name = valueOrMissing(get(tunnel, "name"));
     if (!window.confirm(`确定删除通道“${name}”吗？删除后将停止下发该代理配置。`)) return;
     try {
-      await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "Idempotency-Key": newOperationID(), "If-Match": String(Number(get(tunnel, "desired_revision", "desiredRevision") || 0)) } });
       if (state.editingTunnelId === id) {
         state.showTunnelForm = false;
         state.editingTunnelId = null;
@@ -1053,7 +1163,7 @@
       dialogContent.innerHTML = '<div class="dialog-header"><h2 id="dialog-title">设备状态监测</h2><p>设备、管理连接与专属实例</p></div><div class="dialog-body">' + body + '</div><div class="dialog-footer"><button class="button" data-action="close-dialog">关闭</button></div>';
     } else if (model.type === "channelStatus") {
       const tunnel = model.tunnel;
-      const publicURL = publicUrlFor(tunnel);
+      const publicURL = publicEndpointFor(tunnel);
       let detail = `<div class="alert-banner alert-info">${icon("pulse")}<div class="alert-body"><strong>通道状态监测</strong><p>${escapeHtml(publicURL || "公网地址未完整")} · 列表只显示状态，五段证据在弹窗内查看。</p></div></div>`;
       if (model.result) detail += `<ol class="timeline">${renderDiagnosticStages()}</ol>`;
       if (model.loading) detail += loadingBlock(model.result ? "正在等待设备返回剩余检测" : "正在采集通道状态与五段证据");
@@ -1125,7 +1235,7 @@
       const result = await apiRequest(`/api/v1/tunnels/${encodeURIComponent(id)}/verify`, { method: "POST", body: {} });
       const probe = get(result, "external_probe", "externalProbe") || result;
       const reachable = boolValue(get(probe, "reachable"));
-      showToast(reachable ? "外部验证通过" : "外部验证未通过", reachable ? "VPS 已收到真实 HTTP 响应。" : (get(probe, "error") || "请查看错误证据。"), reachable ? "success" : "error");
+      showToast(reachable ? "外部验证通过" : "外部验证未通过", reachable ? "VPS 已获得真实 HTTP 响应或 TCP 连接。" : (get(probe, "error") || "请查看错误证据。"), reachable ? "success" : "error");
       await loadMonitor();
     } catch (error) {
       showToast("验证失败", errorDetails(error).message, "error");
@@ -1267,6 +1377,7 @@
       if (tunnel) openTunnelForm(tunnel);
     }
     else if (action === "delete-tunnel") deleteTunnel(button.dataset.id);
+    else if (action === "toggle-tunnel") toggleTunnel(button.dataset.id);
     else if (action === "run-diagnostic") runDiagnostic();
     else if (action === "toggle-stage") {
       const stage = Number(button.dataset.stage);
@@ -1290,7 +1401,7 @@
       // Do not replace the input being edited. In particular, number inputs do
       // not expose selectionStart, and mobile browsers may otherwise prepend the
       // next digit after a full render.
-      if (key === "custom_domain") {
+      if (["custom_domain", "remote_port"].includes(key)) {
         const preview = document.querySelector("#public-preview");
         if (preview) preview.textContent = tunnelPreview();
       }
@@ -1309,6 +1420,7 @@
   document.addEventListener("change", (event) => {
     if (event.target.id === "revoke-confirm") document.querySelector("#confirm-revoke").disabled = !event.target.checked;
     else if (event.target.dataset.draft === "device_id") { state.tunnelDraft.device_id = event.target.value; renderDialog(); document.querySelector("#tunnel-device").focus(); }
+    else if (event.target.dataset.draft === "type") { state.tunnelDraft.type = event.target.value; renderDialog(); document.querySelector("#tunnel-type").focus(); }
   });
 
   document.querySelector("#auth-screen").addEventListener("submit", async (event) => {

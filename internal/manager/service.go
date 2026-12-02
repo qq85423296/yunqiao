@@ -382,6 +382,11 @@ func (s *Service) startDevice(ctx context.Context, device protocol.Device, admin
 		return fmt.Errorf("no stable Admin port is available")
 	}
 	policy := s.policyFor(device, envelope, dataToken)
+	previousPolicy, hasPreviousPolicy := s.plugin.Policy(device.RelayInstance.RelayInstanceID)
+	restartPorts := []int(nil)
+	if hasPreviousPolicy {
+		restartPorts = tcpRelayRestartPorts(previousPolicy, policy)
+	}
 	if err := s.plugin.UpdatePolicy(policy); err != nil {
 		return fmt.Errorf("update relay policy: %w", err)
 	}
@@ -400,6 +405,18 @@ func (s *Service) startDevice(ctx context.Context, device protocol.Device, admin
 		Plugin:    frp.PluginConfig{Address: s.pluginAddr, Path: frp.PluginPath(device.RelayInstance.RelayInstanceID)},
 		TLS:       frp.FRPSTLSConfig{Enabled: s.config.TLSCertFile != "", CertFile: s.config.TLSCertFile, KeyFile: s.config.TLSKeyFile},
 		Lifecycle: frp.Lifecycle{DesiredState: "active", StartDisabled: false, RevocationEpoch: envelope.DataPlane.CredentialEpoch},
+	}
+	if len(restartPorts) > 0 {
+		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := s.supervisor.Stop(stopCtx, device.RelayInstance.RelayInstanceID); err != nil && !errors.Is(err, frp.ErrInstanceNotFound) {
+			return fmt.Errorf("stop dedicated relay for TCP stream revocation: %w", err)
+		}
+		for _, port := range restartPorts {
+			if err := waitForTCPPortClosed(stopCtx, device.RelayInstance.RelayInstanceID, port); err != nil {
+				return err
+			}
+		}
 	}
 	if err := s.preparePublicListenerTransition(device.DeviceID, envelope.VhostHTTPPort); err != nil {
 		return fmt.Errorf("prepare public listener transition: %w", err)

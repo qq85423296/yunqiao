@@ -1,0 +1,235 @@
+openapi: 3.1.0
+info:
+  title: 云桥 v0.3 通用 TCP 通道 API
+  version: 0.3.0-f01
+  description: V03-F01 已实现的管理接口契约。所有写操作使用管理员 Bearer、Idempotency-Key 和可选版本 CAS。
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /tunnels:
+    get:
+      summary: 分页列出 HTTP/TCP 通道
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 通道及独立观察状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tunnels, next_cursor]
+                properties:
+                  tunnels: { type: array, items: { $ref: "#/components/schemas/Channel" } }
+                  next_cursor: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      summary: 创建通道，type 省略时保持 HTTP 默认
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TunnelWrite" }
+      responses:
+        "201": { $ref: "#/components/responses/Mutation" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /tunnels/{channel_id}:
+    parameters:
+      - name: channel_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: 读取单条通道
+      responses:
+        "200":
+          description: 单条通道
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  channel: { $ref: "#/components/schemas/Channel" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      summary: 完整编辑通道，协议和设备不可变
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TunnelWrite" }
+      responses:
+        "200": { $ref: "#/components/responses/Mutation" }
+        "409": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: 部分编辑通道
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TunnelPatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Mutation" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: 删除配置并将 TCP 旧端口标记为 releasing
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": { $ref: "#/components/responses/Mutation" }
+        "404": { $ref: "#/components/responses/Error" }
+  /tunnels/{channel_id}/enable:
+    post:
+      summary: 启用通道并复用或重新校验端口租约
+      parameters:
+        - $ref: "#/components/parameters/ChannelID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": { $ref: "#/components/responses/Mutation" }
+        "409": { $ref: "#/components/responses/Error" }
+  /tunnels/{channel_id}/disable:
+    post:
+      summary: 停用通道并等待旧监听关闭证据
+      parameters:
+        - $ref: "#/components/parameters/ChannelID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200": { $ref: "#/components/responses/Mutation" }
+        "409": { $ref: "#/components/responses/Error" }
+  /tunnels/{channel_id}/verify:
+    post:
+      summary: 从管理中心执行 HTTP 请求或 TCP 连接验证
+      parameters:
+        - $ref: "#/components/parameters/ChannelID"
+      responses:
+        "200":
+          description: 观测证据，不代表独立公网验收
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExternalProbe" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  parameters:
+    ChannelID:
+      name: channel_id
+      in: path
+      required: true
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema: { type: string, maxLength: 128 }
+      description: 与 operation_id 二选一；同时提供时必须一致。
+    IfMatch:
+      name: If-Match
+      in: header
+      schema: { type: string, pattern: '^(W/)?"?[0-9]+"?$' }
+      description: 数值配置 revision，与 expected_revision 同时提供时必须一致。
+  responses:
+    Error:
+      description: 稳定错误码
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Mutation:
+      description: 已提交的期望配置，不是公网可用证明
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision, operation_id]
+            properties:
+              channel: { $ref: "#/components/schemas/Channel" }
+              channels: { type: array, items: { $ref: "#/components/schemas/Channel" } }
+              revision: { type: integer, format: uint64, minimum: 1 }
+              operation_id: { type: string }
+              external_access: { type: string }
+  schemas:
+    TunnelWrite:
+      type: object
+      required: [device_id, name, local_ip, local_port]
+      properties:
+        device_id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 64 }
+        type: { type: string, enum: [http, tcp], default: http }
+        local_ip: { type: string, format: ip }
+        local_port: { type: integer, minimum: 1, maximum: 65535 }
+        custom_domain: { type: string }
+        remote_port: { type: integer, minimum: 1, maximum: 65535 }
+        template_id: { type: string }
+        app_id: { type: string }
+        note: { type: string }
+        operation_id: { type: string, maxLength: 128 }
+        expected_revision: { type: integer, format: uint64, minimum: 0 }
+    TunnelPatch:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        local_ip: { type: string, format: ip }
+        local_port: { type: integer, minimum: 1, maximum: 65535 }
+        custom_domain: { type: string }
+        remote_port: { type: integer, minimum: 1, maximum: 65535 }
+        template_id: { type: string }
+        app_id: { type: string }
+        note: { type: string }
+        operation_id: { type: string, maxLength: 128 }
+        expected_revision: { type: integer, format: uint64, minimum: 0 }
+    Channel:
+      allOf:
+        - $ref: "#/components/schemas/TunnelWrite"
+        - type: object
+          properties:
+            channel_id: { type: string }
+            enabled: { type: boolean }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            public_endpoint: { type: string }
+            desired_revision: { type: integer, format: uint64 }
+            observed_revision: { type: integer, format: uint64 }
+            port_lease_state: { type: string, enum: [reserved, applying, active, failed, releasing, ""] }
+            state: { type: string, enum: [allocating, pending, applying, active, conflict, failed, disabled] }
+            external_verified: { type: boolean }
+            verified_at: { type: string, format: date-time }
+    ExternalProbe:
+      type: object
+      properties:
+        source: { type: string, enum: [manager_external_http, manager_external_tcp] }
+        url: { type: string }
+        reachable: { type: boolean }
+        status_code: { type: integer }
+        latency_ms: { type: integer }
+        checked_at: { type: string, format: date-time }
+        error: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }

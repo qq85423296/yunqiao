@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"syscall"
 	"time"
@@ -76,6 +77,48 @@ func (s *Service) reconcilePortLeases(ctx context.Context, device protocol.Devic
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// tcpRelayRestartPorts returns previously enabled TCP listeners that were
+// deleted, disabled or moved. Official frpc reload does not prove that existing
+// visitor streams close, so the dedicated frps process must restart for these.
+func tcpRelayRestartPorts(previous, next frp.Policy) []int {
+	current := make(map[string]int)
+	for _, proxy := range next.Proxies {
+		if proxy.Type == "tcp" && proxy.Enabled {
+			current[proxy.Name] = proxy.RemotePort
+		}
+	}
+	ports := make([]int, 0)
+	for _, proxy := range previous.Proxies {
+		if proxy.Type != "tcp" || !proxy.Enabled {
+			continue
+		}
+		if port, exists := current[proxy.Name]; !exists || port != proxy.RemotePort {
+			ports = append(ports, proxy.RemotePort)
+		}
+	}
+	sort.Ints(ports)
+	return ports
+}
+
+func waitForTCPPortClosed(ctx context.Context, relayID string, port int) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		closed, err := loopbackTCPListenerClosed(relayID, port)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("relay %s old TCP port %d did not close: %w", relayID, port, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func loopbackTCPListenerClosed(relayID string, port int) (bool, error) {

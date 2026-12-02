@@ -432,7 +432,7 @@ func (s *Supervisor) Stop(ctx context.Context, relayInstanceID string) error {
 }
 
 // terminateProcessLocked is called with instance.op held.
-func (s *Supervisor) terminateProcessLocked(ctx context.Context, instance *frpsInstance) error {
+func (s *Supervisor) terminateProcessLocked(ctx context.Context, instance *frpsInstance) (returnErr error) {
 	instance.mu.RLock()
 	command := instance.cmd
 	done := instance.done
@@ -440,6 +440,19 @@ func (s *Supervisor) terminateProcessLocked(ctx context.Context, instance *frpsI
 	if command == nil || done == nil {
 		return nil
 	}
+	// waitProcess closes done before handleProcessExit can acquire instance.op.
+	// Since the caller holds instance.op, release the verified exited handle here
+	// so a following Start cannot observe a stale cmd and spuriously fail.
+	defer func() {
+		if returnErr != nil {
+			return
+		}
+		instance.mu.Lock()
+		if instance.cmd == command {
+			instance.cmd = nil
+		}
+		instance.mu.Unlock()
+	}()
 	select {
 	case <-done:
 		return nil

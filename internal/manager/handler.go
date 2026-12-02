@@ -275,6 +275,33 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 		}
 	}
 	if !found {
+		// DELETE/enable/disable retries contain no mutable body and can be replayed
+		// after the channel disappeared, without treating them as new operations.
+		if (r.Method == http.MethodDelete && action == "") || (r.Method == http.MethodPost && (action == "enable" || action == "disable")) {
+			operationID, err := tunnelOperationID(r, "")
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			expectedRevision, err := tunnelExpectedRevision(r, nil)
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			mutation := channels.MutationDelete
+			if action == "enable" {
+				mutation = channels.MutationEnable
+			} else if action == "disable" {
+				mutation = channels.MutationDisable
+			}
+			change, err := s.applyChannelCommand(channels.Command{Action: mutation, Channel: channels.Channel{ChannelID: channelID}, OperationID: operationID, ExpectedRevision: expectedRevision})
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			writeManagerJSON(w, http.StatusOK, map[string]interface{}{"channels": change.Channels, "revision": change.Revision, "operation_id": change.OperationID})
+			return
+		}
 		writeManagerJSON(w, http.StatusNotFound, errorBody("not_found", "channel was not found"))
 		return
 	}

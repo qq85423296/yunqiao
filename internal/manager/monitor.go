@@ -44,6 +44,12 @@ type TunnelView struct {
 	channels.Channel
 	ExternalVerified *bool          `json:"external_verified,omitempty"`
 	ExternalProbe    *ExternalProbe `json:"external_probe,omitempty"`
+	PublicEndpoint   string         `json:"public_endpoint,omitempty"`
+	DesiredRevision  uint64         `json:"desired_revision"`
+	ObservedRevision uint64         `json:"observed_revision"`
+	PortLeaseState   string         `json:"port_lease_state,omitempty"`
+	State            string         `json:"state"`
+	VerifiedAt       *time.Time     `json:"verified_at,omitempty"`
 }
 
 // MonitorTotals aggregates only channels whose frps traffic statistics are available.
@@ -209,9 +215,56 @@ func findMonitorProxy(proxies []frp.ProxyStatus, canonical, wire string) (frp.Pr
 
 func (s *Service) tunnelViews(items []channels.Channel) []TunnelView {
 	views := make([]TunnelView, 0, len(items))
+	leasesByDevice := make(map[string]map[string]channels.LeaseState)
+	reconcileErrors := s.ReconcileErrors()
 	for _, item := range items {
 		verified, probe := s.externalEvidence(item.ChannelID)
-		views = append(views, TunnelView{Channel: item, ExternalVerified: verified, ExternalProbe: probe})
+		view := TunnelView{Channel: item, ExternalVerified: verified, ExternalProbe: probe, State: "pending"}
+		if probe != nil {
+			checkedAt := probe.CheckedAt
+			view.VerifiedAt = &checkedAt
+		}
+		if device, exists := s.control.DeviceByID(item.DeviceID); exists {
+			view.DesiredRevision = device.DesiredRevision
+			view.ObservedRevision = device.ObservedRevision
+			if item.Type == "tcp" {
+				if address, err := s.publicTunnelAddress(item); err == nil {
+					view.PublicEndpoint = address
+				}
+				leases, loaded := leasesByDevice[item.DeviceID]
+				if !loaded {
+					leases = make(map[string]channels.LeaseState)
+					if entries, err := s.channels.ListPortLeases(device.RelayInstance.RelayInstanceID); err == nil {
+						for _, lease := range entries {
+							leases[fmt.Sprintf("%s/%d", lease.ChannelID, lease.Port)] = lease.State
+						}
+					}
+					leasesByDevice[item.DeviceID] = leases
+				}
+				if item.RemotePort != nil {
+					view.PortLeaseState = string(leases[fmt.Sprintf("%s/%d", item.ChannelID, *item.RemotePort)])
+				}
+			} else if publicURL, err := s.publicTunnelURL(item); err == nil {
+				view.PublicEndpoint = publicURL
+			}
+		}
+		switch {
+		case !item.Enabled:
+			view.State = "disabled"
+		case view.ExternalVerified != nil && *view.ExternalVerified:
+			view.State = "active"
+		case view.ExternalVerified != nil && !*view.ExternalVerified:
+			view.State = "failed"
+		case strings.Contains(strings.ToLower(reconcileErrors[item.DeviceID]), "port"):
+			view.State = "conflict"
+		case view.PortLeaseState == string(channels.LeaseFailed):
+			view.State = "failed"
+		case view.PortLeaseState == string(channels.LeaseActive):
+			view.State = "active"
+		case view.DesiredRevision != view.ObservedRevision || view.PortLeaseState == string(channels.LeaseApplying):
+			view.State = "applying"
+		}
+		views = append(views, view)
 	}
 	return views
 }

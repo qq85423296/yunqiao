@@ -447,8 +447,19 @@ func TestOfficialFRPIntegration(t *testing.T) {
 func integrationPolicy(candidate FRPCCandidate, remoteRange PortRange, quota int) Policy {
 	proxies := make([]ProxyPolicy, 0, len(candidate.Tunnels))
 	for _, tunnel := range candidate.Tunnels {
-		domain, _ := normalizeDomain(tunnel.CustomDomain)
-		proxies = append(proxies, ProxyPolicy{Name: CanonicalProxyName(candidate.DeviceID, tunnel.Name), Type: "http", CustomDomains: []string{domain}, Enabled: true})
+		proxyType := tunnel.Type
+		if proxyType == "" {
+			proxyType = "http"
+		}
+		policy := ProxyPolicy{
+			Name: CanonicalProxyNameForType(candidate.DeviceID, proxyType, tunnel.Name),
+			Type: proxyType, RemotePort: tunnel.RemotePort, Enabled: true,
+		}
+		if proxyType == "http" {
+			domain, _ := normalizeDomain(tunnel.CustomDomain)
+			policy.CustomDomains = []string{domain}
+		}
+		proxies = append(proxies, policy)
 	}
 	return Policy{
 		DeviceID: candidate.DeviceID, RelayInstanceID: candidate.RelayInstanceID, DesiredState: "active",

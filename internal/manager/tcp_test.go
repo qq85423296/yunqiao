@@ -145,6 +145,13 @@ func TestTCPCreateConfigPolicyAndIdempotency(t *testing.T) {
 	if unauthorized.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status=%d", unauthorized.Code)
 	}
+	if _, err := service.control.RevokeDevice(exchange.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	revokedReplay := performTCPRequest(t, service, http.MethodPost, "/api/v1/tunnels", payload, "op-create", true)
+	if revokedReplay.Code != http.StatusCreated {
+		t.Fatalf("original create replay after revoke: %d %s", revokedReplay.Code, revokedReplay.Body.String())
+	}
 }
 
 func TestTCPUpdateGetPatchAndLifecycle(t *testing.T) {
@@ -192,6 +199,11 @@ func TestTCPUpdateGetPatchAndLifecycle(t *testing.T) {
 	deleted := performTCPRequest(t, service, http.MethodDelete, path, nil, "op-delete", true)
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", deleted.Code, deleted.Body.String())
+	}
+	deletedRevision := decodeTCPResponse(t, deleted)["revision"]
+	deletedReplay := performTCPRequest(t, service, http.MethodDelete, path, nil, "op-delete", true)
+	if deletedReplay.Code != http.StatusOK || decodeTCPResponse(t, deletedReplay)["revision"] != deletedRevision {
+		t.Fatalf("delete replay after removal: %d %s", deletedReplay.Code, deletedReplay.Body.String())
 	}
 	leases, err := service.channels.ListPortLeases(exchange.RelayInstance.RelayInstanceID)
 	if err == nil && len(leases) > 0 {
