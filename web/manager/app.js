@@ -105,7 +105,7 @@
   }
 
   function newTunnelDraft() {
-    return { device_id: "", name: "", type: "http", local_ip: "127.0.0.1", local_port: "", custom_domain: "", remote_port: "", note: "", operation_id: newOperationID() };
+    return { device_id: "", name: "", type: "http", local_ip: "127.0.0.1", local_port: "", custom_domain: "", remote_port: "", note: "", template_id: "", template_version: "", username_hint: "", operation_id: newOperationID() };
   }
 
   function tunnelType(tunnel) { return String(get(tunnel, "type", "channel_type") || "http").toLowerCase(); }
@@ -700,8 +700,9 @@
   function tunnelActionButtons(tunnel) {
     const id = tunnelId(tunnel);
     const endpoint = publicEndpointFor(tunnel);
+    const launchCommand = String(get(tunnel, "launch_command", "launchCommand") || "");
     const enabled = get(tunnel, "enabled") !== false;
-    return `<button class="button button-small" data-action="copy" data-value="${escapeHtml(endpoint)}" data-label="公网地址" ${endpoint ? "" : "disabled"}>${icon("copy")}复制</button><button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="toggle-tunnel" data-id="${escapeHtml(id)}">${enabled ? "停用" : "启用"}</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button>`;
+    return `<button class="button button-small" data-action="copy" data-value="${escapeHtml(endpoint)}" data-label="公网地址" ${endpoint ? "" : "disabled"}>${icon("copy")}复制</button>${launchCommand ? `<button class="button button-small" data-action="copy" data-value="${escapeHtml(launchCommand)}" data-label="SSH 命令">${icon("copy")}SSH 命令</button>` : ""}<button class="button button-small" data-action="edit-tunnel" data-id="${escapeHtml(id)}">编辑</button><button class="button button-small" data-action="toggle-tunnel" data-id="${escapeHtml(id)}">${enabled ? "停用" : "启用"}</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(id)}">${icon("pulse")}状态监测</button><button class="button button-small button-danger" data-action="delete-tunnel" data-id="${escapeHtml(id)}">删除</button>`;
   }
 
   function renderTunnelCollection(tunnels, includeEmptyAction = true) {
@@ -767,6 +768,10 @@
         const range = get(relayFor(device), "remote_port_range") || {};
         if (!errors.remote_port && range.start && (remotePort < range.start || remotePort > range.end)) errors.remote_port = `指定端口必须位于设备池 ${range.start}–${range.end}。`;
       }
+      if (draft.template_id === "ssh") {
+        draft.template_version = "1";
+        if (draft.username_hint && (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(draft.username_hint) || [...draft.username_hint].length > 64)) errors.username_hint = "用户名仅支持字母、数字、点、下划线和连字符，不能以点或连字符开头。";
+      }
     } else {
       try { draft.custom_domain = normalizeDomain(draft.custom_domain); }
       catch (error) { errors.custom_domain = error.message; }
@@ -809,8 +814,9 @@
     const protocolFields = draft.type === "tcp"
       ? `<div class="field full"><label for="remote-port">公网 TCP 端口</label><input id="remote-port" name="remote_port" data-draft="remote_port" inputmode="numeric" type="number" min="1" max="65535" value="${escapeHtml(draft.remote_port)}" placeholder="留空自动分配" aria-invalid="${!!state.tunnelFieldErrors.remote_port}"><p class="field-help">设备可用池：${escapeHtml(valueOrMissing(range.start))}–${escapeHtml(valueOrMissing(range.end))}。留空自动选择，指定端口发生竞争时最多一条成功。</p>${fieldError("remote_port")}</div><div class="alert-banner alert-info">${icon("info")}<div class="alert-body"><strong>原生 TCP 公开入口</strong><p>目标服务自行负责身份认证。需要云桥成员级鉴权时，应使用后续私有访问客户端，而不是裸公网 TCP。</p></div></div>`
       : `<div class="field full"><label for="custom-domain">公网地址（域名或 IP，可选端口）</label><input id="custom-domain" name="custom_domain" data-draft="custom_domain" value="${escapeHtml(draft.custom_domain)}" placeholder="app.example.com 或 203.0.113.10:37001" autocomplete="off" spellcheck="false" aria-invalid="${!!state.tunnelFieldErrors.custom_domain}" required><p class="field-help">显式端口使用该设备的 HTTP 监听。未填端口时使用分配的 vhost_http_port。</p>${fieldError("custom_domain")}</div>`;
+    const templateFields = draft.type === "tcp" ? `<div class="field full"><label for="tunnel-template">访问模板</label><select id="tunnel-template" name="template_id" data-draft="template_id" ${editing ? "disabled" : ""}><option value="" ${!draft.template_id ? "selected" : ""}>通用 TCP</option><option value="ssh" ${draft.template_id === "ssh" ? "selected" : ""}>SSH · 原生 OpenSSH</option></select>${editing ? `<input type="hidden" name="template_id" value="${escapeHtml(draft.template_id)}">` : ""}</div>${draft.template_id === "ssh" ? `<div class="field full"><label for="username-hint">SSH 用户名提示</label><input id="username-hint" name="username_hint" data-draft="username_hint" maxlength="64" value="${escapeHtml(draft.username_hint)}" placeholder="例如 root 或 nas-admin" aria-invalid="${!!state.tunnelFieldErrors.username_hint}"><p class="field-help">仅生成连接命令，不保存密码、私钥，也不跳过主机指纹核验。</p>${fieldError("username_hint")}</div>` : ""}` : "";
     return `<div class="dialog-header"><div><h2 id="dialog-title">${editing ? "编辑访问通道" : "新建访问通道"}</h2><p>${editing ? "协议保持不变，保存后生成新配置版本" : "选择 HTTP 网站入口或通用 TCP 入口"}</p></div></div><form id="tunnel-form" novalidate><div class="dialog-body"><input type="hidden" name="operation_id" value="${escapeHtml(draft.operation_id)}">
-      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-type">通道类型</label><select id="tunnel-type" name="type" data-draft="type" ${editing ? "disabled" : ""}><option value="http" ${draft.type === "http" ? "selected" : ""}>HTTP 网站 / Web 服务</option><option value="tcp" ${draft.type === "tcp" ? "selected" : ""}>通用 TCP / SSH / RDP</option></select>${editing ? `<input type="hidden" name="type" value="${escapeHtml(draft.type)}">` : ""}</div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="64" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div>${protocolFields}<div class="field full"><span class="zone-label">入口预览</span><span class="code-value" id="public-preview">${escapeHtml(preview)}</span></div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field full"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" placeholder="127.0.0.1 或 ::1" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field full"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" value="${escapeHtml(draft.local_port)}" placeholder="8080" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div><div class="field full"><label for="tunnel-note">备注</label><textarea id="tunnel-note" name="note" data-draft="note" rows="3" placeholder="用途或目标客户端提示">${escapeHtml(draft.note)}</textarea></div></aside></div>
+      <div class="tunnel-form-split"><section class="tunnel-public-zone" aria-label="公网设置"><div class="tunnel-zone-heading"><span class="zone-label">公网设置</span></div><div class="field full"><label for="tunnel-type">通道类型</label><select id="tunnel-type" name="type" data-draft="type" ${editing ? "disabled" : ""}><option value="http" ${draft.type === "http" ? "selected" : ""}>HTTP 网站 / Web 服务</option><option value="tcp" ${draft.type === "tcp" ? "selected" : ""}>通用 TCP / SSH / RDP</option></select>${editing ? `<input type="hidden" name="type" value="${escapeHtml(draft.type)}">` : ""}</div><div class="field full"><label for="tunnel-name">通道名称</label><input id="tunnel-name" name="name" data-draft="name" maxlength="64" value="${escapeHtml(draft.name)}" aria-invalid="${!!state.tunnelFieldErrors.name}" required>${fieldError("name")}</div>${templateFields}${protocolFields}<div class="field full"><span class="zone-label">入口预览</span><span class="code-value" id="public-preview">${escapeHtml(preview)}</span></div></section><aside class="tunnel-local-zone" aria-label="设备与本地配置"><div class="tunnel-zone-heading"><span class="zone-label">远程归属与本地配置</span>${icon("device")}</div><div class="field full"><label for="tunnel-device">归属设备</label><select id="tunnel-device" name="device_id" data-draft="device_id" aria-invalid="${!!state.tunnelFieldErrors.device_id}" ${editing || !selectableDevices.length ? "disabled" : ""}><option value="">请选择设备</option>${selectableDevices.map((item) => `<option value="${escapeHtml(deviceId(item))}" ${draft.device_id === deviceId(item) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(item, "name")))} · ${escapeHtml(deviceId(item))}</option>`).join("")}</select>${editing ? `<input type="hidden" name="device_id" value="${escapeHtml(draft.device_id)}">` : ""}${!editing && !selectableDevices.length ? '<p class="field-help">当前没有可绑定设备，请先添加并绑定一台未撤销设备。</p>' : ''}${fieldError("device_id")}</div><div class="field full"><label for="local-ip">本地 IP</label><input id="local-ip" name="local_ip" data-draft="local_ip" value="${escapeHtml(draft.local_ip)}" placeholder="127.0.0.1 或 ::1" aria-invalid="${!!state.tunnelFieldErrors.local_ip}" required>${fieldError("local_ip")}</div><div class="field full"><label for="local-port">本地端口</label><input id="local-port" name="local_port" data-draft="local_port" type="number" min="1" max="65535" value="${escapeHtml(draft.local_port)}" placeholder="8080" aria-invalid="${!!state.tunnelFieldErrors.local_port}" required>${fieldError("local_port")}</div><div class="field full"><label for="tunnel-note">备注</label><textarea id="tunnel-note" name="note" data-draft="note" rows="3" placeholder="用途或目标客户端提示">${escapeHtml(draft.note)}</textarea></div></aside></div>
       ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form>`;
   }
 
@@ -975,6 +981,9 @@
       custom_domain: String(get(tunnel, "custom_domain", "customDomain") || ""),
       remote_port: String(get(tunnel, "remote_port", "remotePort") || ""),
       note: String(get(tunnel, "note") || ""),
+      template_id: String(get(tunnel, "template_id") || ""),
+      template_version: String(get(tunnel, "template_version") || ""),
+      username_hint: String(get(tunnel, "username_hint") || ""),
       expected_revision: Number(get(tunnel, "desired_revision", "desiredRevision") || 0),
     } : newTunnelDraft();
     state.showTunnelForm = true;
@@ -996,6 +1005,9 @@
       custom_domain: String(data.get("custom_domain") || ""),
       remote_port: String(data.get("remote_port") || ""),
       note: String(data.get("note") || ""),
+      template_id: String(data.get("template_id") || ""),
+      template_version: String(previous.template_version || ""),
+      username_hint: String(data.get("username_hint") || ""),
       operation_id: String(data.get("operation_id") || previous.operation_id || newOperationID()),
     };
     state.tunnelDraft = draft;
@@ -1017,6 +1029,11 @@
       operation_id: draft.operation_id, expected_revision: expectedRevision,
     };
     if (draft.type === "tcp" && String(draft.remote_port || "").trim()) body.remote_port = Number(draft.remote_port);
+    if (draft.template_id) {
+      body.template_id = draft.template_id;
+      body.template_version = draft.template_version || "1";
+      body.username_hint = draft.username_hint;
+    }
     state.tunnelSubmitting = true;
     renderDialog();
     try {
@@ -1420,7 +1437,23 @@
   document.addEventListener("change", (event) => {
     if (event.target.id === "revoke-confirm") document.querySelector("#confirm-revoke").disabled = !event.target.checked;
     else if (event.target.dataset.draft === "device_id") { state.tunnelDraft.device_id = event.target.value; renderDialog(); document.querySelector("#tunnel-device").focus(); }
-    else if (event.target.dataset.draft === "type") { state.tunnelDraft.type = event.target.value; renderDialog(); document.querySelector("#tunnel-type").focus(); }
+    else if (event.target.dataset.draft === "type") {
+      state.tunnelDraft.type = event.target.value;
+      if (event.target.value !== "tcp") {
+        state.tunnelDraft.template_id = "";
+        state.tunnelDraft.template_version = "";
+        state.tunnelDraft.username_hint = "";
+      }
+      renderDialog();
+      document.querySelector("#tunnel-type").focus();
+    }
+    else if (event.target.dataset.draft === "template_id") {
+      state.tunnelDraft.template_id = event.target.value;
+      state.tunnelDraft.template_version = event.target.value === "ssh" ? "1" : "";
+      if (event.target.value === "ssh" && !state.tunnelDraft.local_port) state.tunnelDraft.local_port = "22";
+      renderDialog();
+      document.querySelector("#tunnel-template")?.focus();
+    }
   });
 
   document.querySelector("#auth-screen").addEventListener("submit", async (event) => {

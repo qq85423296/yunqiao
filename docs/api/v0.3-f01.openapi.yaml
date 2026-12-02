@@ -8,6 +8,29 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /app-templates:
+    get:
+      summary: 读取内置版本化模板，当前包含 SSH v1
+      responses:
+        "200":
+          description: 只读模板及表单字段
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  templates:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, version, protocol, default_port, fields]
+                      properties:
+                        id: { type: string, enum: [ssh] }
+                        version: { type: string }
+                        protocol: { type: string, enum: [tcp] }
+                        default_port: { type: integer, enum: [22] }
+                        fields: { type: array, items: { type: object } }
+        "401": { $ref: "#/components/responses/Error" }
   /tunnels:
     get:
       summary: 分页列出 HTTP/TCP 通道
@@ -179,7 +202,9 @@ components:
         local_port: { type: integer, minimum: 1, maximum: 65535 }
         custom_domain: { type: string }
         remote_port: { type: integer, minimum: 1, maximum: 65535 }
-        template_id: { type: string }
+        template_id: { type: string, enum: [ssh] }
+        template_version: { type: string }
+        username_hint: { type: string, maxLength: 64, pattern: '^$|^[A-Za-z0-9_][A-Za-z0-9._-]*$' }
         app_id: { type: string }
         note: { type: string }
         operation_id: { type: string, maxLength: 128 }
@@ -192,7 +217,9 @@ components:
         local_port: { type: integer, minimum: 1, maximum: 65535 }
         custom_domain: { type: string }
         remote_port: { type: integer, minimum: 1, maximum: 65535 }
-        template_id: { type: string }
+        template_id: { type: string, enum: [ssh] }
+        template_version: { type: string }
+        username_hint: { type: string, maxLength: 64, pattern: '^$|^[A-Za-z0-9_][A-Za-z0-9._-]*$' }
         app_id: { type: string }
         note: { type: string }
         operation_id: { type: string, maxLength: 128 }
@@ -207,6 +234,7 @@ components:
             created_at: { type: string, format: date-time }
             updated_at: { type: string, format: date-time }
             public_endpoint: { type: string }
+            launch_command: { type: string, description: 后端按模板版本生成的原生 OpenSSH 命令 }
             desired_revision: { type: integer, format: uint64 }
             observed_revision: { type: integer, format: uint64 }
             port_lease_state: { type: string, enum: [reserved, applying, active, failed, releasing, ""] }

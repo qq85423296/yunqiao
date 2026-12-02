@@ -129,6 +129,7 @@ const server = http.createServer(async (req, res) => {
         if (fixture.enrollmentError) { apiError(res, 503, 'enrollment_unavailable', '测试：暂时无法生成'); return; }
         json(res, 201, { manager_url: 'https://manager.test', enrollment_id: 'enr_test', secret: 'test-only-secret-not-a-real-credential-0000', expires_at: '2026-11-25T16:00:00Z' }); return;
       }
+      if (route === '/api/v1/app-templates' && req.method === 'GET') { json(res, 200, { templates: [{ id: 'ssh', version: '1', protocol: 'tcp', default_port: 22, fields: [{ name: 'username_hint', type: 'username' }] }] }); return; }
       if (route === '/api/v1/tunnels' && req.method === 'GET') { json(res, 200, { tunnels: fixture.tunnels }); return; }
       if (route === '/api/v1/monitor' && req.method === 'GET') { json(res, 200, monitorPayload()); return; }
       const verifyMatch = route.match(/^\/api\/v1\/tunnels\/([^/]+)\/verify$/);
@@ -172,6 +173,7 @@ const server = http.createServer(async (req, res) => {
           if (!created.remote_port) created.remote_port = 37300 + fixture.tunnels.filter((item) => item.type === 'tcp').length;
           created.custom_domain = '';
           created.public_endpoint = `127.0.0.1:${created.remote_port}`;
+          if (created.template_id === 'ssh') created.launch_command = `ssh -p ${created.remote_port} ${created.username_hint ? `${created.username_hint}@` : ''}127.0.0.1`;
         }
         fixture.tunnels.push(created); json(res, 201, { channel: created, revision, operation_id }); return;
       }
@@ -463,6 +465,27 @@ try {
   const conflictPreserved = await evaluate(`document.querySelector('#tunnel-name').value === 'TCP 冲突保留' && document.querySelector('#remote-port').value === '37300'`);
   results.push({ name: 'TCP 409 后保留输入且不新增通道', pass: conflictPreserved === true && !fixture.tunnels.some((item) => item.name === 'TCP 冲突保留'), value: conflictPreserved });
   fixture.tunnelError = false;
+  await click('[data-action="cancel-tunnel"]');
+
+  await click('[data-action="new-tunnel"]');
+  await evaluate(`(() => { const select = document.querySelector('#tunnel-type'); select.value = 'tcp'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await evaluate(`(() => { const select = document.querySelector('#tunnel-template'); select.value = 'ssh'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await check('SSH 模板显示用户名提示并默认本地 22 端口', `document.querySelector('#local-port').value === '22' && !!document.querySelector('#username-hint') && document.querySelector('#tunnel-template').value === 'ssh'`);
+  await setValue('#tunnel-name', 'SSH 模板测试');
+  await setValue('#username-hint', 'root');
+  await click('#create-tunnel-submit');
+  await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('SSH 模板测试')`);
+  const sshID = fixture.tunnels.find((item) => item.name === 'SSH 模板测试').channel_id;
+  const sshPost = requests.filter((item) => item.path === '/api/v1/tunnels' && item.body.name === 'SSH 模板测试').at(-1);
+  const sshCommandVisible = await evaluate(`document.querySelector('[data-tunnel-id="${sshID}"] [data-label="SSH 命令"]')?.dataset.value === 'ssh -p 37301 root@127.0.0.1'`);
+  results.push({ name: 'SSH 创建保存模板版本且展示后端命令', pass: sshPost?.body.template_id === 'ssh' && sshPost?.body.template_version === '1' && sshPost?.body.type === 'tcp' && sshCommandVisible === true, value: sshPost?.body || null });
+  await click('[data-action="new-tunnel"]');
+  await evaluate(`(() => { const type = document.querySelector('#tunnel-type'); type.value = 'tcp'; type.dispatchEvent(new Event('change', { bubbles: true })); const template = document.querySelector('#tunnel-template'); template.value = 'ssh'; template.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await setValue('#tunnel-name', 'SSH 危险输入');
+  await setValue('#username-hint', 'root;id');
+  await click('#create-tunnel-submit');
+  await check('SSH 危险用户名在前端拒绝且未发送请求', `document.querySelector('#username-hint')?.getAttribute('aria-invalid') === 'true' && !document.querySelector('#task-dialog').open === false`);
+  results.push({ name: 'SSH 危险用户名未进入 API 请求', pass: !requests.some((item) => item.body?.name === 'SSH 危险输入') });
   await click('[data-action="cancel-tunnel"]');
   await shot('manager-tunnels-1440.png');
 
