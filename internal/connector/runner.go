@@ -70,6 +70,9 @@ type RunnerStatus struct {
 	ApplyState          string         `json:"applyState"`
 	EngineState         string         `json:"engineState"`
 	FrpcBootID          string         `json:"frpcBootId,omitempty"`
+	AgentVersion        string         `json:"agentVersion"`
+	Capabilities        []string       `json:"capabilities,omitempty"`
+	ServiceState        string         `json:"service_state"`
 	LastError           string         `json:"lastError,omitempty"`
 	LastSyncTime        *time.Time     `json:"lastSyncTime,omitempty"`
 	Channels            []LocalChannel `json:"channels"`
@@ -216,6 +219,7 @@ func (r *Runner) Status() RunnerStatus {
 		ManagementError: r.managementError, DesiredRevision: r.state.AttemptRevision,
 		ObservedRevision: r.state.CurrentRevision, EffectiveHash: r.state.EffectiveHash,
 		ApplyState: r.state.ApplyState, EngineState: r.engineState, FrpcBootID: r.frpcBootID,
+		AgentVersion: r.agentVersion, Capabilities: CurrentCapabilities(), ServiceState: "running",
 		LastError: r.state.LastError, LastSyncTime: lastSync,
 		Channels: append([]LocalChannel(nil), r.channels...),
 	}
@@ -246,7 +250,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		poll, err := r.client.LongPoll(ctx, LongPollRequest{
 			AgentVersion: r.agentVersion, AgentBootID: snapshot.AgentBootID,
 			ObservedRevision: snapshot.ObservedRevision, EffectiveHash: snapshot.EffectiveHash,
-			MaxWaitSeconds: r.maxWait,
+			MaxWaitSeconds: r.maxWait, Capabilities: CurrentCapabilities(), ServiceState: "running",
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -454,6 +458,7 @@ func (r *Runner) finishApplyWithError(ctx context.Context, envelope syncmodel.Co
 		AttemptID: attemptID, ReportSeq: reportSeq, AgentBootID: r.state.AgentBootID,
 		FrpcBootID: r.frpcBootID, ApplyState: state, LastErrorCode: code,
 		LastError: r.state.LastError, AgentVersion: r.agentVersion,
+		Capabilities: CurrentCapabilities(), ServiceState: "running",
 		ReportedAt: now, LocalChecks: sanitizeChecks(outcome.LocalChecks, r.credentials, envelope.DataPlane.Token),
 	}
 	r.mu.Unlock()

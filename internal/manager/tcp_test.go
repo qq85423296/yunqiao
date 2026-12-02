@@ -105,6 +105,9 @@ func TestTCPCreateConfigPolicyAndIdempotency(t *testing.T) {
 	if err := envelope.ValidateHash(); err != nil {
 		t.Fatal(err)
 	}
+	if envelope.MinAgentVersion != "0.3.0" {
+		t.Fatalf("TCP envelope minimum agent = %s", envelope.MinAgentVersion)
+	}
 	for _, expected := range []string{"type = \"tcp\"", "remotePort = 37150", ".tcp."} {
 		if !strings.Contains(envelope.FrpcTOML, expected) {
 			t.Errorf("TCP config missing %q:\n%s", expected, envelope.FrpcTOML)

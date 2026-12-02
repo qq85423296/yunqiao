@@ -5,7 +5,10 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"yunqiao/internal/protocol"
 )
@@ -105,6 +108,49 @@ func (s *Service) MarkRelayStopped(deviceID string) error {
 	record.relay.DesiredState = "desired_stopped"
 	s.devices[deviceID] = record
 	return nil
+}
+
+// RecordAgentMetadata persists secret-free agent contract and service state from
+// an already authenticated device. Empty values preserve legacy-agent compatibility.
+func (s *Service) RecordAgentMetadata(deviceID, agentVersion string, capabilities []string, serviceState string) error {
+	agentVersion = strings.TrimSpace(agentVersion)
+	serviceState = strings.TrimSpace(serviceState)
+	if !validAgentMetadataText(agentVersion, 64) || !validAgentMetadataText(serviceState, 32) || len(capabilities) > 16 {
+		return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "agent metadata exceeds its safe schema"}
+	}
+	for _, capability := range capabilities {
+		if !validAgentMetadataText(capability, 32) {
+			return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "agent capability contains invalid characters"}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, exists := s.devices[deviceID]
+	if !exists {
+		return &Error{Code: "device_not_found", Status: http.StatusNotFound, Message: "device was not found"}
+	}
+	if s.store != nil {
+		if err := s.store.UpdateAgentMetadata(deviceID, agentVersion, capabilities, serviceState); err != nil {
+			return internalError()
+		}
+	}
+	record.agentVersion = agentVersion
+	record.capabilities = append([]string(nil), capabilities...)
+	record.serviceState = serviceState
+	s.devices[deviceID] = record
+	return nil
+}
+
+func validAgentMetadataText(value string, maximum int) bool {
+	if utf8.RuneCountInString(value) > maximum || !utf8.ValidString(value) {
+		return false
+	}
+	for _, character := range value {
+		if unicode.IsControl(character) {
+			return false
+		}
+	}
+	return true
 }
 
 // TouchDeviceManagement records a successful connector management call.

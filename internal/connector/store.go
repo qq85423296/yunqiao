@@ -20,6 +20,7 @@ import (
 const (
 	credentialsFilename = "credentials.json"
 	attemptFilename     = "pairing-attempt"
+	repairTokenFilename = "local-repair-token"
 )
 
 // Credentials is the secret local state needed after a successful exchange.
@@ -184,6 +185,32 @@ func (s *Store) LoadAttempt() (string, error) {
 		return "", fmt.Errorf("pairing attempt file is invalid")
 	}
 	return attempt, nil
+}
+
+// LocalRepairToken returns a stable 256-bit secret for loopback service repair.
+// It is stored separately from manager credentials and never included in status.
+func (s *Store) LocalRepairToken() (string, error) {
+	path := filepath.Join(s.dir, repairTokenFilename)
+	encoded, err := os.ReadFile(path)
+	if err == nil {
+		token := strings.TrimSpace(string(encoded))
+		if !validToken(token) {
+			return "", fmt.Errorf("local repair token is invalid")
+		}
+		return token, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read local repair token: %w", err)
+	}
+	value := make([]byte, 32)
+	if _, err := rand.Read(value); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(value)
+	if err := s.writeAtomic(repairTokenFilename, []byte(token+"\n")); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 func (s *Store) writeAtomic(name string, contents []byte) error {

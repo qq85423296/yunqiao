@@ -98,6 +98,9 @@ type deviceRecord struct {
 	dataPlaneState      string
 	controlRevoked      bool
 	externalAccess      string
+	agentVersion        string
+	capabilities        []string
+	serviceState        string
 	revokedAt           time.Time
 	lastManagementAt    time.Time
 }
@@ -826,6 +829,9 @@ func publicDevice(record deviceRecord) protocol.Device {
 		DataPlaneState:   record.dataPlaneState,
 		ControlRevoked:   record.controlRevoked,
 		ExternalAccess:   record.externalAccess,
+		AgentVersion:     record.agentVersion,
+		Capabilities:     append([]string(nil), record.capabilities...),
+		ServiceState:     record.serviceState,
 		ManagementState:  managementState,
 		LastManagementAt: record.lastManagementAt,
 	}
@@ -853,6 +859,9 @@ func (d deviceRecord) persistent() persist.Device {
 		DataPlaneState:      d.dataPlaneState,
 		ControlRevoked:      d.controlRevoked,
 		ExternalAccess:      d.externalAccess,
+		AgentVersion:        d.agentVersion,
+		Capabilities:        append([]string(nil), d.capabilities...),
+		ServiceState:        d.serviceState,
 		RevokedAt:           d.revokedAt,
 		Relay: persist.RelayAllocation{
 			RelayInstanceID: d.relay.RelayInstanceID,
@@ -898,6 +907,9 @@ func deviceFromPersist(stored persist.Device) deviceRecord {
 		dataPlaneState:   stored.DataPlaneState,
 		controlRevoked:   stored.ControlRevoked,
 		externalAccess:   stored.ExternalAccess,
+		agentVersion:     stored.AgentVersion,
+		capabilities:     append([]string(nil), stored.Capabilities...),
+		serviceState:     stored.ServiceState,
 		revokedAt:        stored.RevokedAt,
 	}
 }

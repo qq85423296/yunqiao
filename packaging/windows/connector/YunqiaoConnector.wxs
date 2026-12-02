@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="云桥连接端" Manufacturer="Yunqiao" Version="0.3.0" UpgradeCode="8D37A0D8-4B5C-4B24-92C1-4B9D931F8365" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="检测到更新版本。请使用对应升级包，不要覆盖降级。" />
+    <Feature Id="MainFeature" Title="云桥连接端" Level="1">
+      <ComponentGroupRef Id="ConnectorComponents" />
+      <ComponentRef Id="ConnectorDataDirectory" />
+    </Feature>
+  </Package>
+  <Fragment>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="YunqiaoConnector" />
+      </Directory>
+      <Directory Id="ProgramDataFolder">
+        <Directory Id="ProgramDataYunqiao" Name="Yunqiao">
+          <Directory Id="CONNECTORDATA" Name="Connector" />
+        </Directory>
+      </Directory>
+    </Directory>
+  </Fragment>
+  <Fragment>
+    <ComponentGroup Id="ConnectorComponents" Directory="INSTALLFOLDER">
+      <Component Id="ConnectorExecutable" Guid="1CBA8D17-6D49-49D0-9A9A-04C69D035F73">
+        <File Id="ConnectorExe" Source="bin\yunqiao-connector.exe" KeyPath="yes" />
+        <ServiceInstall Id="YunqiaoServiceInstall" Name="YunqiaoConnector" DisplayName="云桥连接端" Description="云桥轻量连接端，仅携带 frpc 与只读本地 UI" Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes" Account="LocalService" ServiceSid="restricted" Arguments="-data-dir &quot;C:\ProgramData\Yunqiao\Connector&quot;" />
+        <ServiceControl Id="YunqiaoServiceControl" Name="YunqiaoConnector" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="OfficialFrpc" Guid="9D21F98B-9B25-4C24-BF2D-DC1DDF6A8E76">
+        <File Id="FrpcExe" Source="bin\frpc.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ConnectorLicense" Guid="A679D49D-EA31-4E58-94F2-1F8E42A17497">
+        <File Id="LicenseFile" Source="LICENSE" KeyPath="yes" />
+        <File Id="NoticeFile" Source="NOTICE" />
+      </Component>
+    </ComponentGroup>
+    <Component Id="ConnectorDataDirectory" Directory="CONNECTORDATA" Guid="D168226B-7157-4D34-BE85-7FC73A28A2AD">
+      <CreateFolder>
+        <PermissionEx User="SYSTEM" GenericAll="yes" />
+        <PermissionEx User="Administrators" GenericAll="yes" />
+        <PermissionEx User="NT SERVICE\YunqiaoConnector" GenericAll="yes" />
+      </CreateFolder>
+    </Component>
+  </Fragment>
+</Wix>

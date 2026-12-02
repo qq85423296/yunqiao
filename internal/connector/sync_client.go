@@ -20,11 +20,13 @@ const syncResponseLimit = 4 * 1024 * 1024
 
 // LongPollRequest is the connector's secret-free synchronization session view.
 type LongPollRequest struct {
-	AgentVersion     string `json:"agentVersion"`
-	AgentBootID      string `json:"agentBootID"`
-	ObservedRevision uint64 `json:"observedRevision"`
-	EffectiveHash    string `json:"effectiveHash"`
-	MaxWaitSeconds   int    `json:"maxWaitSeconds"`
+	AgentVersion     string   `json:"agentVersion"`
+	AgentBootID      string   `json:"agentBootID"`
+	ObservedRevision uint64   `json:"observedRevision"`
+	EffectiveHash    string   `json:"effectiveHash"`
+	MaxWaitSeconds   int      `json:"maxWaitSeconds"`
+	Capabilities     []string `json:"capabilities,omitempty"`
+	ServiceState     string   `json:"service_state,omitempty"`
 }
 
 // LongPollResult contains optional desired configuration and diagnostic leases.

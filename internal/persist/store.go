@@ -71,6 +71,9 @@ func (s *Store) initialize(path string) error {
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("initialize SQLite schema: %w", err)
 	}
+	if err := s.ensureDeviceMetadataColumns(); err != nil {
+		return fmt.Errorf("migrate device metadata: %w", err)
+	}
 	if err := os.Chmod(path, 0600); err != nil {
 		return fmt.Errorf("restrict SQLite permissions: %w", err)
 	}
@@ -258,6 +261,9 @@ CREATE TABLE IF NOT EXISTS devices (
 	data_plane_state TEXT NOT NULL,
 	control_revoked INTEGER NOT NULL DEFAULT 0,
 	external_access TEXT NOT NULL,
+	agent_version TEXT NOT NULL DEFAULT '',
+	capabilities TEXT NOT NULL DEFAULT '[]',
+	service_state TEXT NOT NULL DEFAULT '',
 	revoked_at INTEGER NOT NULL DEFAULT 0
 );
 

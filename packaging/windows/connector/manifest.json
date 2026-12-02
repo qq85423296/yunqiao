@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "package": "yunqiao-connector",
+  "platform": "windows",
+  "architecture": "amd64",
+  "role": "connector",
+  "agent_version": "0.3.0",
+  "engine": "frp",
+  "engine_version": "0.72.0",
+  "wix_sdk": "4.0.6",
+  "service_name": "YunqiaoConnector",
+  "service_account": "LocalService",
+  "service_sid": "restricted",
+  "data_dir": "C:\\ProgramData\\Yunqiao\\Connector",
+  "files": [
+    "bin/yunqiao-connector.exe",
+    "bin/frpc.exe",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "build_status": "source_only_not_msi_verified"
+}

@@ -54,6 +54,9 @@ type Device struct {
 	DataPlaneState      string
 	ControlRevoked      bool
 	ExternalAccess      string
+	AgentVersion        string
+	Capabilities        []string
+	ServiceState        string
 	RevokedAt           time.Time
 	Relay               RelayAllocation
 }

@@ -165,7 +165,7 @@ func (s *Service) renderConfig(device protocol.Device, dataToken string, desired
 	}
 	envelope := syncmodel.ConfigEnvelope{
 		SchemaVersion: syncmodel.SchemaVersion, DeviceID: device.DeviceID,
-		Revision: revision, MinAgentVersion: syncmodel.MinAgentVersion,
+		Revision: revision, MinAgentVersion: requiredAgentVersion(desired),
 		CreatedAt: createdAt.UTC(), RollbackOf: rollbackOf,
 		ServerAddr: s.config.RelayAddr, BindPort: device.RelayInstance.BindPort,
 		VhostHTTPPort: vhostHTTPPort,
@@ -285,6 +285,15 @@ func (s *Service) tlsForConnector() (enabled bool, serverName, pem string, err e
 		serverName = s.config.RelayAddr
 	}
 	return true, serverName, pem, nil
+}
+
+func requiredAgentVersion(desired []channels.Channel) string {
+	for _, channel := range desired {
+		if channel.Type == "tcp" {
+			return syncmodel.TCPMinAgentVersion
+		}
+	}
+	return syncmodel.MinAgentVersion
 }
 
 func stableTunnels(desired []channels.Channel) []syncmodel.Tunnel {

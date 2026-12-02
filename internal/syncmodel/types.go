@@ -5,8 +5,9 @@ package syncmodel
 import "time"
 
 const (
-	SchemaVersion   = 1
-	MinAgentVersion = "0.1.0"
+	SchemaVersion      = 1
+	MinAgentVersion    = "0.1.0"
+	TCPMinAgentVersion = "0.3.0"
 )
 
 // Tunnel is the manager-owned desired proxy. HTTP remains the default for old
@@ -69,6 +70,8 @@ type ApplyReport struct {
 	LastErrorCode    string    `json:"last_error_code,omitempty"`
 	LastError        string    `json:"last_error,omitempty"`
 	AgentVersion     string    `json:"agent_version"`
+	Capabilities     []string  `json:"capabilities,omitempty"`
+	ServiceState     string    `json:"service_state,omitempty"`
 	ReportedAt       time.Time `json:"reported_at"`
 	LocalChecks      []Check   `json:"local_checks,omitempty"`
 }

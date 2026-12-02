@@ -2,6 +2,7 @@ package persist
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,7 +13,7 @@ const deviceColumns = `
 	d.control_token_hash, d.data_token_hash, d.data_token_nonce, d.data_token_ciphertext,
 	d.status, d.start_disabled, d.revocation_epoch, d.desired_revision, d.observed_revision,
 	d.last_error, d.local_cleanup, d.data_plane_state, d.control_revoked, d.external_access,
-	d.revoked_at, r.relay_instance_id, r.allocation_index, r.bind_port, r.vhost_http_port,
+	d.agent_version, d.capabilities, d.service_state, d.revoked_at, r.relay_instance_id, r.allocation_index, r.bind_port, r.vhost_http_port,
 	r.remote_port_start, r.remote_port_end, r.desired_state, r.engine_state`
 
 // LoadDevices restores private device records and their relay allocations.
@@ -156,6 +157,7 @@ func (s *Store) DeleteDevice(deviceID string, now time.Time, audit AuditEntry) e
 func scanDevice(row scanner) (Device, error) {
 	var device Device
 	var controlHash, dataHash []byte
+	var capabilitiesJSON string
 	var createdAt, revokedAt int64
 	var startDisabled, controlRevoked int
 	err := row.Scan(
@@ -163,13 +165,18 @@ func scanDevice(row scanner) (Device, error) {
 		&createdAt, &controlHash, &dataHash, &device.DataTokenNonce, &device.DataTokenCiphertext,
 		&device.Status, &startDisabled, &device.RevocationEpoch, &device.DesiredRevision,
 		&device.ObservedRevision, &device.LastError, &device.LocalCleanup, &device.DataPlaneState,
-		&controlRevoked, &device.ExternalAccess, &revokedAt, &device.Relay.RelayInstanceID,
+		&controlRevoked, &device.ExternalAccess, &device.AgentVersion, &capabilitiesJSON, &device.ServiceState, &revokedAt, &device.Relay.RelayInstanceID,
 		&device.Relay.AllocationIndex, &device.Relay.BindPort, &device.Relay.VhostHTTPPort,
 		&device.Relay.RemotePortStart, &device.Relay.RemotePortEnd, &device.Relay.DesiredState,
 		&device.Relay.EngineState,
 	)
 	if err != nil {
 		return Device{}, err
+	}
+	if capabilitiesJSON != "" {
+		if err := json.Unmarshal([]byte(capabilitiesJSON), &device.Capabilities); err != nil {
+			return Device{}, fmt.Errorf("decode device capabilities: %w", err)
+		}
 	}
 	if err := copyHash(device.ControlTokenHash[:], controlHash); err != nil {
 		return Device{}, err

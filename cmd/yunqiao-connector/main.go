@@ -18,18 +18,19 @@ import (
 
 	"yunqiao/internal/connector"
 	"yunqiao/internal/engine"
+	platform "yunqiao/internal/platform/windows"
 	"yunqiao/internal/webui"
 	connectorweb "yunqiao/web/connector"
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := platform.Run(context.Background(), runWithContext); err != nil {
 		fmt.Fprintf(os.Stderr, "yunqiao-connector: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func runWithContext(parent context.Context) error {
 	defaultName, err := os.Hostname()
 	if err != nil || defaultName == "" {
 		defaultName = "yunqiao-connector"
@@ -64,7 +65,7 @@ func run() error {
 	agent, err := connector.NewAgent(connector.AgentConfig{
 		DataDir: *dataDir, ManagerURL: *managerURL, EnrollmentID: *enrollmentID,
 		EnrollmentSecret: secret, AttemptID: *attemptID, Name: *name,
-		Platform: *platform, Arch: *arch, Version: "0.1.0", Applier: applier,
+		Platform: *platform, Arch: *arch, Version: connector.CurrentAgentVersion, Applier: applier,
 	})
 	if err != nil {
 		return fmt.Errorf("configure connector: %w", err)
@@ -97,7 +98,7 @@ func run() error {
 		ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20, ErrorLog: logger,
 	}
-	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stopSignals := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	serveErrors := make(chan error, 1)
 	if *gatewaySocket != "" {

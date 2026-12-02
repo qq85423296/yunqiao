@@ -71,6 +71,9 @@ type Device struct {
 	DataPlaneState   string        `json:"data_plane_state"`
 	ControlRevoked   bool          `json:"control_revoked"`
 	ExternalAccess   string        `json:"external_access"`
+	AgentVersion     string        `json:"agent_version,omitempty"`
+	Capabilities     []string      `json:"capabilities,omitempty"`
+	ServiceState     string        `json:"service_state,omitempty"`
 	ManagementState  string        `json:"management_state,omitempty"`
 	LastManagementAt time.Time     `json:"last_management_at,omitempty"`
 }

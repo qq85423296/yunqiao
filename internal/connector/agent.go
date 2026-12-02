@@ -2,18 +2,28 @@ package connector
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"yunqiao/internal/protocol"
 )
+
+// CurrentAgentVersion is the connector contract version supporting mixed HTTP/TCP.
+const CurrentAgentVersion = "0.3.0"
+
+// CurrentCapabilities returns a fresh capability list for reports and local status.
+func CurrentCapabilities() []string { return []string{"http", "tcp"} }
 
 // AgentConfig contains pairing inputs used only when no valid credentials exist.
 type AgentConfig struct {
@@ -39,6 +49,7 @@ type Agent struct {
 	config       AgentConfig
 	exchanger    Exchanger
 	version      string
+	repairToken  string
 	applier      Applier
 	startMu      sync.Mutex
 	mu           sync.RWMutex
@@ -73,6 +84,11 @@ func NewAgent(config AgentConfig) (*Agent, error) {
 	agent := &Agent{
 		store: store, config: config, exchanger: exchanger, version: version, applier: applier,
 	}
+	repairToken, err := store.LocalRepairToken()
+	if err != nil {
+		return nil, fmt.Errorf("prepare local repair authorization: %w", err)
+	}
+	agent.repairToken = repairToken
 	agent.saveCredentials = store.SaveCredentials
 	return agent, nil
 }
@@ -273,6 +289,28 @@ func (a *Agent) unbindLocked(ctx context.Context) error {
 	return nil
 }
 
+func (a *Agent) repairLocked(ctx context.Context) error {
+	a.mu.RLock()
+	bound := a.bound
+	a.mu.RUnlock()
+	if !bound {
+		return fmt.Errorf("connector is not bound")
+	}
+	if err := a.stopRunnerLocked(ctx); err != nil {
+		return err
+	}
+	if err := a.applier.Stop(ctx); err != nil {
+		return fmt.Errorf("stop managed applier before repair: %w", err)
+	}
+	if err := a.startRunnerLocked(); err != nil {
+		a.mu.Lock()
+		a.lastError = redactText(err.Error(), a.credentials, "")
+		a.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
 // Handler returns the local pairing, rebind, unbind, health and read-only status API.
 func (a *Agent) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -319,6 +357,21 @@ func (a *Agent) Handler() http.Handler {
 				return
 			}
 			writeLocalJSON(w, http.StatusOK, a.status())
+		case "/api/service/repair", "/api/v1/local/connector/service/repair":
+			if !allowLocalMethod(w, r, http.MethodPost) {
+				return
+			}
+			if err := a.authorizeLocalRepair(r); err != nil {
+				writeLocalAPIError(w, http.StatusUnauthorized, "local_repair_unauthorized", err.Error())
+				return
+			}
+			a.startMu.Lock()
+			defer a.startMu.Unlock()
+			if err := a.repairLocked(r.Context()); err != nil {
+				writeLocalAPIError(w, http.StatusConflict, "repair_failed", redactText(err.Error(), a.credentials, ""))
+				return
+			}
+			writeLocalJSON(w, http.StatusOK, map[string]interface{}{"repair": "started", "service_state": "running"})
 		case "/api/unbind":
 			if !allowLocalMethod(w, r, http.MethodPost) {
 				return
@@ -395,6 +448,35 @@ func firstNonempty(values ...string) string {
 	return ""
 }
 
+func (a *Agent) authorizeLocalRepair(r *http.Request) error {
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || net.ParseIP(remoteHost) == nil || !net.ParseIP(remoteHost).IsLoopback() {
+		return fmt.Errorf("local repair requires a loopback client")
+	}
+	host := r.Host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		host = parsedHost
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if !strings.EqualFold(host, "localhost") && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
+		return fmt.Errorf("local repair requires a loopback Host")
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		parsed, err := url.Parse(origin)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || !strings.EqualFold(parsed.Host, r.Host) {
+			return fmt.Errorf("local repair Origin must match the loopback Host")
+		}
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "none" && site != "same-origin" {
+		return fmt.Errorf("local repair rejects cross-site requests")
+	}
+	token := r.Header.Get("X-Yunqiao-Local-Token")
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(a.repairToken)) != 1 {
+		return fmt.Errorf("local repair token is missing or invalid")
+	}
+	return nil
+}
+
 func allowLocalMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	if r.Method == method {
 		return true
@@ -422,6 +504,8 @@ type localStatus struct {
 	FRPConnected        bool           `json:"frpConnected"`
 	EngineState         string         `json:"engineState"`
 	Version             string         `json:"version"`
+	Capabilities        []string       `json:"capabilities"`
+	ServiceState        string         `json:"service_state"`
 }
 
 func (a *Agent) status() localStatus {
@@ -439,6 +523,7 @@ func (a *Agent) status() localStatus {
 	}
 	status := localStatus{
 		Bound: bound, Version: a.version, FRPConnected: false, EngineState: "not_started",
+		Capabilities: CurrentCapabilities(), ServiceState: "running",
 		ManagementState: managementState, ApplyState: applyState, LastError: lastError,
 		Channels: []LocalChannel{},
 	}
