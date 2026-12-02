@@ -187,6 +187,7 @@ func validatePolicy(policy Policy) error {
 		return fmt.Errorf("policy exceeds proxy quota")
 	}
 	names := make(map[string]struct{}, len(policy.Proxies))
+	remotePorts := make(map[int]struct{}, len(policy.Proxies))
 	for _, proxy := range policy.Proxies {
 		if err := validateID(proxy.Name, "policy proxy name"); err != nil {
 			return err
@@ -199,6 +200,25 @@ func validatePolicy(policy Policy) error {
 		}
 		if proxy.RemotePort > 0 && !policy.RemotePortRange.Contains(proxy.RemotePort) {
 			return fmt.Errorf("policy remote port is outside the relay range")
+		}
+		switch proxy.Type {
+		case "http":
+			if proxy.RemotePort != 0 {
+				return fmt.Errorf("HTTP policy must not carry a remote port")
+			}
+		case "tcp":
+			if proxy.RemotePort == 0 {
+				return fmt.Errorf("TCP policy requires a remote port")
+			}
+			if len(proxy.CustomDomains) != 0 || len(proxy.Locations) != 0 {
+				return fmt.Errorf("TCP policy must not carry HTTP routing fields")
+			}
+			if proxy.Enabled {
+				if _, exists := remotePorts[proxy.RemotePort]; exists {
+					return fmt.Errorf("duplicate enabled TCP remote port")
+				}
+				remotePorts[proxy.RemotePort] = struct{}{}
+			}
 		}
 		if _, exists := names[proxy.Name]; exists {
 			return fmt.Errorf("duplicate policy proxy")

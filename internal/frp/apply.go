@@ -332,7 +332,7 @@ func (a *Applier) waitHealthy(ctx context.Context, config AdminConfig, expectedN
 func expectedProxyNames(candidate FRPCCandidate) []string {
 	names := make([]string, 0, len(candidate.Tunnels))
 	for _, tunnel := range candidate.Tunnels {
-		names = append(names, CanonicalProxyName(candidate.DeviceID, tunnel.Name))
+		names = append(names, CanonicalProxyNameForType(candidate.DeviceID, tunnel.Type, tunnel.Name))
 	}
 	sort.Strings(names)
 	return names
@@ -343,7 +343,7 @@ func withoutChangedLocalTargets(candidate FRPCCandidate, oldTargets map[string]s
 	intermediate := candidate
 	intermediate.Tunnels = make([]HTTPTunnel, 0, len(candidate.Tunnels))
 	for _, tunnel := range candidate.Tunnels {
-		name := CanonicalProxyName(candidate.DeviceID, tunnel.Name)
+		name := CanonicalProxyNameForType(candidate.DeviceID, tunnel.Type, tunnel.Name)
 		newTarget := net.JoinHostPort(tunnel.LocalIP, fmt.Sprint(tunnel.LocalPort))
 		if oldTarget, exists := oldTargets[name]; exists && oldTarget != newTarget {
 			changed = true
@@ -357,7 +357,7 @@ func withoutChangedLocalTargets(candidate FRPCCandidate, oldTargets map[string]s
 func expectedLocalTargets(candidate FRPCCandidate) map[string]string {
 	targets := make(map[string]string, len(candidate.Tunnels))
 	for _, tunnel := range candidate.Tunnels {
-		name := CanonicalProxyName(candidate.DeviceID, tunnel.Name)
+		name := CanonicalProxyNameForType(candidate.DeviceID, tunnel.Type, tunnel.Name)
 		targets[name] = net.JoinHostPort(tunnel.LocalIP, fmt.Sprint(tunnel.LocalPort))
 	}
 	return targets

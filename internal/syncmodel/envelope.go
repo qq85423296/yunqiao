@@ -53,33 +53,53 @@ func (c ConfigEnvelope) Validate() error {
 	seenDomains := make(map[string]struct{}, len(c.Tunnels))
 	seenRouteDomains := make(map[string]struct{}, len(c.Tunnels))
 	seenNames := make(map[string]struct{}, len(c.Tunnels))
+	seenRemotePorts := make(map[int]struct{}, len(c.Tunnels))
 	for _, tunnel := range c.Tunnels {
-		if tunnel.ChannelID == "" || strings.TrimSpace(tunnel.Name) == "" || tunnel.Type != "http" {
-			return fmt.Errorf("only named HTTP tunnels are supported")
+		if tunnel.ChannelID == "" || strings.TrimSpace(tunnel.Name) == "" {
+			return fmt.Errorf("tunnel ID and name are required")
 		}
 		if net.ParseIP(tunnel.LocalIP) == nil || !validPort(tunnel.LocalPort) {
 			return fmt.Errorf("invalid local target for tunnel %s", tunnel.Name)
 		}
-		if _, err := endpoint.ParseCustomDomain(tunnel.CustomDomain); err != nil {
-			return fmt.Errorf("invalid custom domain for tunnel %s", tunnel.Name)
-		}
-		if tunnel.RouteDomain != "" {
-			if _, err := endpoint.ParseCustomDomain(tunnel.RouteDomain); err != nil {
-				return fmt.Errorf("invalid route domain for tunnel %s", tunnel.Name)
-			}
-			if _, exists := seenRouteDomains[tunnel.RouteDomain]; exists {
-				return fmt.Errorf("duplicate route domain %s", tunnel.RouteDomain)
-			}
-			seenRouteDomains[tunnel.RouteDomain] = struct{}{}
-		}
-		if _, exists := seenDomains[tunnel.CustomDomain]; exists {
-			return fmt.Errorf("duplicate custom domain %s", tunnel.CustomDomain)
-		}
 		if _, exists := seenNames[tunnel.Name]; exists {
 			return fmt.Errorf("duplicate tunnel name %s", tunnel.Name)
 		}
-		seenDomains[tunnel.CustomDomain] = struct{}{}
 		seenNames[tunnel.Name] = struct{}{}
+		switch tunnel.Type {
+		case "http":
+			if tunnel.RemotePort != nil {
+				return fmt.Errorf("HTTP tunnel %s must not carry a remote port", tunnel.Name)
+			}
+			if _, err := endpoint.ParseCustomDomain(tunnel.CustomDomain); err != nil {
+				return fmt.Errorf("invalid custom domain for tunnel %s", tunnel.Name)
+			}
+			if tunnel.RouteDomain != "" {
+				if _, err := endpoint.ParseCustomDomain(tunnel.RouteDomain); err != nil {
+					return fmt.Errorf("invalid route domain for tunnel %s", tunnel.Name)
+				}
+				if _, exists := seenRouteDomains[tunnel.RouteDomain]; exists {
+					return fmt.Errorf("duplicate route domain %s", tunnel.RouteDomain)
+				}
+				seenRouteDomains[tunnel.RouteDomain] = struct{}{}
+			}
+			if _, exists := seenDomains[tunnel.CustomDomain]; exists {
+				return fmt.Errorf("duplicate custom domain %s", tunnel.CustomDomain)
+			}
+			seenDomains[tunnel.CustomDomain] = struct{}{}
+		case "tcp":
+			if tunnel.RemotePort == nil || !validPort(*tunnel.RemotePort) {
+				return fmt.Errorf("TCP tunnel %s requires a valid remote port", tunnel.Name)
+			}
+			if tunnel.CustomDomain != "" || tunnel.RouteDomain != "" {
+				return fmt.Errorf("TCP tunnel %s must not carry an HTTP domain", tunnel.Name)
+			}
+			if _, exists := seenRemotePorts[*tunnel.RemotePort]; exists {
+				return fmt.Errorf("duplicate TCP remote port %d", *tunnel.RemotePort)
+			}
+			seenRemotePorts[*tunnel.RemotePort] = struct{}{}
+		default:
+			return fmt.Errorf("unsupported channel type %q", tunnel.Type)
+		}
 	}
 	return nil
 }

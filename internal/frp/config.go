@@ -76,13 +76,19 @@ type FRPCTLSConfig struct {
 	UseSystemRoots bool
 }
 
-// HTTPTunnel uses a short name; the on-wire name is CanonicalProxyName(deviceID, Name).
-type HTTPTunnel struct {
+// Tunnel is one managed proxy. An empty Type retains the historical HTTP
+// default. The on-wire name includes the protocol through CanonicalProxyNameForType.
+type Tunnel struct {
 	Name         string
+	Type         string
 	LocalIP      string
 	LocalPort    int
 	CustomDomain string
+	RemotePort   int
 }
+
+// HTTPTunnel is retained as an alias for existing HTTP callers and snapshots.
+type HTTPTunnel = Tunnel
 
 // RenderedConfig has no secret in TOML. SecretJSON must be stored 0600 and
 // loaded into the child environment, never into a shell command line.
@@ -100,7 +106,16 @@ type engineSecrets struct {
 }
 
 func CanonicalProxyName(deviceID, shortName string) string {
-	return deviceID + ".http." + shortName
+	return CanonicalProxyNameForType(deviceID, "http", shortName)
+}
+
+// CanonicalProxyNameForType adds a protocol segment without changing the
+// historical HTTP names used by existing connector snapshots and policies.
+func CanonicalProxyNameForType(deviceID, proxyType, shortName string) string {
+	if proxyType == "" {
+		proxyType = "http"
+	}
+	return deviceID + "." + proxyType + "." + shortName
 }
 
 // RenderFRPS validates and renders official v0.72.0 TOML without plaintext secrets.
@@ -269,16 +284,24 @@ func RenderFRPC(candidate FRPCCandidate) (RenderedConfig, error) {
 	}
 	secretJSON = append(secretJSON, '\n')
 	var proxies strings.Builder
-	tunnels := append([]HTTPTunnel(nil), candidate.Tunnels...)
+	tunnels := append([]Tunnel(nil), candidate.Tunnels...)
 	sort.Slice(tunnels, func(i, j int) bool { return tunnels[i].Name < tunnels[j].Name })
 	for _, tunnel := range tunnels {
-		domain, _ := normalizeDomain(tunnel.CustomDomain)
+		proxyType := tunnel.Type
+		if proxyType == "" {
+			proxyType = "http"
+		}
 		proxies.WriteString("\n[[proxies]]\n")
-		proxies.WriteString("name = " + tomlQuote(CanonicalProxyName(candidate.DeviceID, tunnel.Name)) + "\n")
-		proxies.WriteString("type = \"http\"\n")
+		proxies.WriteString("name = " + tomlQuote(CanonicalProxyNameForType(candidate.DeviceID, proxyType, tunnel.Name)) + "\n")
+		proxies.WriteString("type = " + tomlQuote(proxyType) + "\n")
 		proxies.WriteString("localIP = " + tomlQuote(tunnel.LocalIP) + "\n")
 		proxies.WriteString("localPort = " + strconv.Itoa(tunnel.LocalPort) + "\n")
-		proxies.WriteString("customDomains = [" + tomlQuote(domain) + "]\n")
+		if proxyType == "http" {
+			domain, _ := normalizeDomain(tunnel.CustomDomain)
+			proxies.WriteString("customDomains = [" + tomlQuote(domain) + "]\n")
+		} else {
+			proxies.WriteString("remotePort = " + strconv.Itoa(tunnel.RemotePort) + "\n")
+		}
 	}
 	combined := append([]byte(global.String()), []byte(proxies.String())...)
 	return RenderedConfig{
@@ -332,6 +355,7 @@ func validateFRPC(candidate FRPCCandidate) error {
 	}
 	names := make(map[string]struct{}, len(candidate.Tunnels))
 	domains := make(map[string]struct{}, len(candidate.Tunnels))
+	remotePorts := make(map[int]struct{}, len(candidate.Tunnels))
 	for _, tunnel := range candidate.Tunnels {
 		if err := validateID(tunnel.Name, "tunnel name"); err != nil {
 			return err
@@ -342,19 +366,41 @@ func validateFRPC(candidate FRPCCandidate) error {
 		if err := validatePort(tunnel.LocalPort); err != nil {
 			return err
 		}
-		domain, err := normalizeDomain(tunnel.CustomDomain)
-		if err != nil {
-			return err
+		proxyType := tunnel.Type
+		if proxyType == "" {
+			proxyType = "http"
 		}
-		name := CanonicalProxyName(candidate.DeviceID, tunnel.Name)
-		if _, exists := names[name]; exists {
+		if _, exists := names[tunnel.Name]; exists {
 			return fmt.Errorf("duplicate tunnel name %q", tunnel.Name)
 		}
-		if _, exists := domains[domain]; exists {
-			return fmt.Errorf("duplicate custom domain %q", domain)
+		names[tunnel.Name] = struct{}{}
+		switch proxyType {
+		case "http":
+			if tunnel.RemotePort != 0 {
+				return fmt.Errorf("HTTP tunnel %q must not carry a remote port", tunnel.Name)
+			}
+			domain, err := normalizeDomain(tunnel.CustomDomain)
+			if err != nil {
+				return err
+			}
+			if _, exists := domains[domain]; exists {
+				return fmt.Errorf("duplicate custom domain %q", domain)
+			}
+			domains[domain] = struct{}{}
+		case "tcp":
+			if tunnel.CustomDomain != "" {
+				return fmt.Errorf("TCP tunnel %q must not carry a custom domain", tunnel.Name)
+			}
+			if err := validatePort(tunnel.RemotePort); err != nil {
+				return fmt.Errorf("TCP tunnel remote port: %w", err)
+			}
+			if _, exists := remotePorts[tunnel.RemotePort]; exists {
+				return fmt.Errorf("duplicate TCP remote port %d", tunnel.RemotePort)
+			}
+			remotePorts[tunnel.RemotePort] = struct{}{}
+		default:
+			return fmt.Errorf("unsupported tunnel type %q", proxyType)
 		}
-		names[name] = struct{}{}
-		domains[domain] = struct{}{}
 	}
 	return nil
 }

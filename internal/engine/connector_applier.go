@@ -156,20 +156,28 @@ func (a *ConnectorApplier) candidate(envelope syncmodel.ConfigEnvelope) (frp.FRP
 			return frp.FRPCCandidate{}, err
 		}
 	}
-	tunnels := make([]frp.HTTPTunnel, 0, len(envelope.Tunnels))
+	tunnels := make([]frp.Tunnel, 0, len(envelope.Tunnels))
 	for _, tunnel := range envelope.Tunnels {
 		if !tunnel.Enabled {
 			continue
 		}
-		customDomain := tunnel.CustomDomain
-		if tunnel.RouteDomain != "" {
-			customDomain = tunnel.RouteDomain
+		customDomain := ""
+		remotePort := 0
+		if tunnel.Type == "http" {
+			customDomain = tunnel.CustomDomain
+			if tunnel.RouteDomain != "" {
+				customDomain = tunnel.RouteDomain
+			}
+		} else if tunnel.Type == "tcp" && tunnel.RemotePort != nil {
+			remotePort = *tunnel.RemotePort
 		}
-		tunnels = append(tunnels, frp.HTTPTunnel{
+		tunnels = append(tunnels, frp.Tunnel{
 			Name:         tunnel.ChannelID,
+			Type:         tunnel.Type,
 			LocalIP:      tunnel.LocalIP,
 			LocalPort:    tunnel.LocalPort,
 			CustomDomain: customDomain,
+			RemotePort:   remotePort,
 		})
 	}
 	return frp.FRPCCandidate{

@@ -9,7 +9,8 @@ const (
 	MinAgentVersion = "0.1.0"
 )
 
-// Tunnel is the manager-owned desired HTTP proxy. Only HTTP is in M1.
+// Tunnel is the manager-owned desired proxy. HTTP remains the default for old
+// envelopes; TCP carries an explicit remote port and no HTTP routing domain.
 type Tunnel struct {
 	ChannelID    string `json:"channel_id"`
 	Name         string `json:"name"`
@@ -17,6 +18,7 @@ type Tunnel struct {
 	LocalIP      string `json:"local_ip"`
 	LocalPort    int    `json:"local_port"`
 	CustomDomain string `json:"custom_domain"`
+	RemotePort   *int   `json:"remote_port,omitempty"`
 	RouteDomain  string `json:"route_domain,omitempty"`
 	Enabled      bool   `json:"enabled"`
 }

@@ -21,6 +21,7 @@ coverage.out
 # Research/prototype and local tooling
 prototype/
 .finesse/
+.cache/
 node_modules/
 
 # Editors and OS
