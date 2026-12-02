@@ -42,7 +42,7 @@ Linux 管理中心发行包提供 `quickstart.sh`：
 ./quickstart.sh 你的VPS公网IP
 ```
 
-它自动创建数据目录、持久化开发密钥，并通过 `-dev-insecure` 允许无证书 HTTP。生产模式仍强制非回环 HTTPS。连接端配对允许 `http://` 与 `https://` 管理地址；HTTP 为明文传输，公网长期部署建议使用 HTTPS。
+它自动创建数据目录、持久化开发密钥，并通过 `-dev-insecure` 允许无证书 HTTP。当前源码在未启用该参数时仍调用 `ValidateServerExposure` 校验非回环 HTTPS，这是现有实现中的兼容差异。已确认的产品规划将 HTTP 与 HTTPS 均作为正式路径，后续开发需按[共享契约 COM-T08](planning/01-开发与验收契约.md)覆盖初始化、配对、同步及各类入口，并将 HTTP 运行方式从开发模式语义中独立出来。连接端配对已允许两种管理地址。
 
 真实验证：
 
