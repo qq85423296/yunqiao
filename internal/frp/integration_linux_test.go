@@ -1,6 +1,7 @@
 package frp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,16 @@ func TestOfficialFRPIntegration(t *testing.T) {
 	localA := newLocalService("device-A-v1")
 	localB := newLocalService("device-B-v1")
 	localAAlternate := newLocalService("device-A-v2")
+	binaryListener, localBinary := listenTestHTTP(t, ports)
+	serveTestHTTP(t, binaryListener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "%s\n%s\n%s\n%s\n", r.Host, r.URL.RequestURI(), r.Header.Get("Origin"), r.Header.Get("Content-Type"))
+		_, _ = w.Write(body)
+	}))
 
 	rangeA := ports.Range(t, 5)
 	rangeB := ports.Range(t, 5)
@@ -156,12 +167,15 @@ func TestOfficialFRPIntegration(t *testing.T) {
 	candidateA := testCandidate("dev_a", "relay_a", configA.BindPort, ports.Port(t), rangeA)
 	candidateB := testCandidate("dev_b", "relay_b", configB.BindPort, ports.Port(t), rangeB)
 	candidateA.Tunnels = []HTTPTunnel{{Name: "web", LocalIP: "127.0.0.1", LocalPort: localA, CustomDomain: "a.example.test"}}
-	candidateB.Tunnels = []HTTPTunnel{{Name: "web", LocalIP: "127.0.0.1", LocalPort: localB, CustomDomain: "b.example.test"}}
+	candidateB.Tunnels = []HTTPTunnel{
+		{Name: "web", LocalIP: "127.0.0.1", LocalPort: localB, CustomDomain: "b.example.test"},
+		{Name: "binary", LocalIP: "127.0.0.1", LocalPort: localBinary, CustomDomain: "route-ch-binary.yunqiao.local", HostHeaderRewrite: "public.example.test:37080"},
+	}
 	for _, candidate := range []*FRPCCandidate{&candidateA, &candidateB} {
 		candidate.TLS = FRPCTLSConfig{Enabled: true, ServerName: "localhost", CAFile: certificates.CACertFile}
 	}
 	policyA := integrationPolicy(candidateA, rangeA, 1)
-	policyB := integrationPolicy(candidateB, rangeB, 1)
+	policyB := integrationPolicy(candidateB, rangeB, 2)
 	if err := plugin.UpdatePolicy(policyA); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +243,29 @@ func TestOfficialFRPIntegration(t *testing.T) {
 	assertPrivateFile(t, filepath.Join(root, "client-relay_a", "frpc.good.json"))
 	assertVhostBody(t, configA.VhostHTTPPort, "a.example.test", "device-A-v1")
 	assertVhostBody(t, configB.VhostHTTPPort, "b.example.test", "device-B-v1")
+	t.Run("route alias restores public Host and preserves binary POST", func(t *testing.T) {
+		payload := bytes.Repeat([]byte{0, 1, 2, 3, 255}, 20608)[:103036]
+		request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/session/uploadFileBinary?session=host-restore", configB.VhostHTTPPort), bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = "route-ch-binary.yunqiao.local"
+		request.Header.Set("Origin", "http://public.example.test:37080")
+		request.Header.Set("Content-Type", "application/octet-stream")
+		response, err := vhostHTTPClient().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := []byte("public.example.test:37080\n/api/session/uploadFileBinary?session=host-restore\nhttp://public.example.test:37080\napplication/octet-stream\n")
+		if response.StatusCode != http.StatusOK || !bytes.Equal(body, append(prefix, payload...)) {
+			t.Fatalf("binary proxy response status=%d bytes=%d expected=%d", response.StatusCode, len(body), len(prefix)+len(payload))
+		}
+	})
 
 	adminA, err := NewAdminClient(configA.Admin)
 	if err != nil {

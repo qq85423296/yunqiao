@@ -162,22 +162,29 @@ func (a *ConnectorApplier) candidate(envelope syncmodel.ConfigEnvelope) (frp.FRP
 			continue
 		}
 		customDomain := ""
+		hostHeaderRewrite := ""
 		remotePort := 0
 		if tunnel.Type == "http" {
 			customDomain = tunnel.CustomDomain
 			if tunnel.RouteDomain != "" {
 				customDomain = tunnel.RouteDomain
 			}
+			var err error
+			hostHeaderRewrite, err = frp.BackendHostHeader(tunnel.CustomDomain, customDomain)
+			if err != nil {
+				return frp.FRPCCandidate{}, err
+			}
 		} else if tunnel.Type == "tcp" && tunnel.RemotePort != nil {
 			remotePort = *tunnel.RemotePort
 		}
 		tunnels = append(tunnels, frp.Tunnel{
-			Name:         tunnel.ChannelID,
-			Type:         tunnel.Type,
-			LocalIP:      tunnel.LocalIP,
-			LocalPort:    tunnel.LocalPort,
-			CustomDomain: customDomain,
-			RemotePort:   remotePort,
+			Name:              tunnel.ChannelID,
+			Type:              tunnel.Type,
+			LocalIP:           tunnel.LocalIP,
+			LocalPort:         tunnel.LocalPort,
+			CustomDomain:      customDomain,
+			HostHeaderRewrite: hostHeaderRewrite,
+			RemotePort:        remotePort,
 		})
 	}
 	return frp.FRPCCandidate{

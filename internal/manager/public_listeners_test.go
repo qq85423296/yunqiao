@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -12,10 +13,22 @@ import (
 	"yunqiao/internal/syncmodel"
 )
 
-func TestAdditionalPublicListenerRoutesWithDistinctInternalHost(t *testing.T) {
-	backend := make(chan string, 1)
+func TestAdditionalPublicListenerRoutesWithoutChangingRequestPayload(t *testing.T) {
+	type observedRequest struct {
+		host          string
+		forwardedHost string
+		origin        string
+		contentType   string
+		body          []byte
+	}
+	backend := make(chan observedRequest, 1)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		backend <- r.Host
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		backend <- observedRequest{host: r.Host, forwardedHost: r.Header.Get("X-Forwarded-Host"), origin: r.Header.Get("Origin"), contentType: r.Header.Get("Content-Type"), body: body}
 		_, _ = io.WriteString(w, "second-backend")
 	})}
 	listener, err := net.Listen("tcp", "127.0.0.1:37980")
@@ -33,8 +46,19 @@ func TestAdditionalPublicListenerRoutesWithDistinctInternalHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer public.server.Close()
-	url := fmt.Sprintf("http://127.0.0.1:%d/", publicPort)
-	response, err := http.Get(url)
+	if public.server.ReadTimeout != 0 || public.server.WriteTimeout != 0 {
+		t.Fatalf("active request timeouts = %s/%s, expected no total deadline", public.server.ReadTimeout, public.server.WriteTimeout)
+	}
+	payload := bytes.Repeat([]byte{0, 1, 2, 3, 255}, 20608)
+	payload = payload[:103036]
+	request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/session/uploadFileBinary?session=test", publicPort), bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = tunnel.CustomDomain
+	request.Header.Set("Origin", "http://"+tunnel.CustomDomain)
+	request.Header.Set("Content-Type", "application/octet-stream")
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +68,15 @@ func TestAdditionalPublicListenerRoutesWithDistinctInternalHost(t *testing.T) {
 		t.Fatalf("body = %q", body)
 	}
 	select {
-	case host := <-backend:
-		if host != "route-ch-second.yunqiao.local" {
-			t.Fatalf("internal host = %q", host)
+	case observed := <-backend:
+		if observed.host != "route-ch-second.yunqiao.local" {
+			t.Fatalf("internal host = %q", observed.host)
+		}
+		if observed.forwardedHost != tunnel.CustomDomain || observed.origin != "http://"+tunnel.CustomDomain {
+			t.Fatalf("public forwarding headers = %q / %q", observed.forwardedHost, observed.origin)
+		}
+		if observed.contentType != "application/octet-stream" || !bytes.Equal(observed.body, payload) {
+			t.Fatalf("binary request changed: content-type=%q bytes=%d expected=%d", observed.contentType, len(observed.body), len(payload))
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("backend did not receive request")

@@ -41,8 +41,7 @@ func startPublicListener(deviceID string, port int, primaryPort int, tunnel sync
 	}
 	server := &http.Server{
 		Addr: net.JoinHostPort("0.0.0.0", strconv.Itoa(port)), Handler: proxy,
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second,
-		WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}
 	listener, err := net.Listen("tcp", server.Addr)

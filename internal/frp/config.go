@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"yunqiao/internal/endpoint"
 )
 
 const (
@@ -79,12 +81,13 @@ type FRPCTLSConfig struct {
 // Tunnel is one managed proxy. An empty Type retains the historical HTTP
 // default. The on-wire name includes the protocol through CanonicalProxyNameForType.
 type Tunnel struct {
-	Name         string
-	Type         string
-	LocalIP      string
-	LocalPort    int
-	CustomDomain string
-	RemotePort   int
+	Name              string
+	Type              string
+	LocalIP           string
+	LocalPort         int
+	CustomDomain      string
+	HostHeaderRewrite string
+	RemotePort        int
 }
 
 // HTTPTunnel is retained as an alias for existing HTTP callers and snapshots.
@@ -299,6 +302,9 @@ func RenderFRPC(candidate FRPCCandidate) (RenderedConfig, error) {
 		if proxyType == "http" {
 			domain, _ := normalizeDomain(tunnel.CustomDomain)
 			proxies.WriteString("customDomains = [" + tomlQuote(domain) + "]\n")
+			if tunnel.HostHeaderRewrite != "" {
+				proxies.WriteString("hostHeaderRewrite = " + tomlQuote(tunnel.HostHeaderRewrite) + "\n")
+			}
 		} else {
 			proxies.WriteString("remotePort = " + strconv.Itoa(tunnel.RemotePort) + "\n")
 		}
@@ -383,13 +389,18 @@ func validateFRPC(candidate FRPCCandidate) error {
 			if err != nil {
 				return err
 			}
+			if tunnel.HostHeaderRewrite != "" {
+				if _, err := endpoint.ParseCustomDomain(tunnel.HostHeaderRewrite); err != nil {
+					return fmt.Errorf("HTTP tunnel %q has an invalid Host rewrite: %w", tunnel.Name, err)
+				}
+			}
 			if _, exists := domains[domain]; exists {
 				return fmt.Errorf("duplicate custom domain %q", domain)
 			}
 			domains[domain] = struct{}{}
 		case "tcp":
-			if tunnel.CustomDomain != "" {
-				return fmt.Errorf("TCP tunnel %q must not carry a custom domain", tunnel.Name)
+			if tunnel.CustomDomain != "" || tunnel.HostHeaderRewrite != "" {
+				return fmt.Errorf("TCP tunnel %q must not carry HTTP routing fields", tunnel.Name)
 			}
 			if err := validatePort(tunnel.RemotePort); err != nil {
 				return fmt.Errorf("TCP tunnel remote port: %w", err)

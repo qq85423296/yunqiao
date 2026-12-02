@@ -143,6 +143,9 @@ func TestMultiplePublicPortsUsePrimaryListenerAndRouteAliases(t *testing.T) {
 	if !strings.Contains(envelope.FrpcTOML, `customDomains = ["route-ch-second.yunqiao.local"]`) {
 		t.Fatalf("second public port lacks internal route alias:\n%s", envelope.FrpcTOML)
 	}
+	if !strings.Contains(envelope.FrpcTOML, `hostHeaderRewrite = "203.0.113.10:37002"`) || strings.Count(envelope.FrpcTOML, "hostHeaderRewrite") != 1 {
+		t.Fatalf("additional route does not restore only its public Host:\n%s", envelope.FrpcTOML)
+	}
 	device, _ := service.control.DeviceByID(exchange.DeviceID)
 	policy := service.policyFor(device, envelope, exchange.DataToken)
 	if len(policy.Proxies) != 2 || policy.Proxies[1].CustomDomains[0] != "route-ch-second.yunqiao.local" {

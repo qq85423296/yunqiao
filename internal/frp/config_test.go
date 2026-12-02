@@ -190,6 +190,26 @@ func TestFRPCConfigUsesHostWithoutPublicPort(t *testing.T) {
 	}
 }
 
+func TestFRPCConfigRestoresPublicHostAfterAliasRouting(t *testing.T) {
+	candidate := testCandidate("dev_a", "relay_a", 37000, 37010, PortRange{Start: 37100, End: 37109})
+	candidate.Tunnels[0].CustomDomain = "route-ch-web.yunqiao.local"
+	candidate.Tunnels[0].HostHeaderRewrite = "public.example.test:37080"
+	rendered, err := RenderFRPC(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rendered.TOML)
+	for _, expected := range []string{`customDomains = ["route-ch-web.yunqiao.local"]`, `hostHeaderRewrite = "public.example.test:37080"`} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("frpc config missing %q:\n%s", expected, text)
+		}
+	}
+	candidate.Tunnels[0].HostHeaderRewrite = "bad.example.test\"\nserverPort=1"
+	if _, err := RenderFRPC(candidate); err == nil {
+		t.Fatal("Host rewrite injection was accepted")
+	}
+}
+
 func testFRPSConfig(t *testing.T, deviceID, relayID string, bind, vhost, admin int, pluginAddress string, remoteRange PortRange) FRPSConfig {
 	t.Helper()
 	return FRPSConfig{

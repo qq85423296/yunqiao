@@ -136,8 +136,14 @@ func (s *Service) renderConfig(device protocol.Device, dataToken string, desired
 		if frpcTunnels[index].Type != "http" {
 			continue
 		}
-		frpcTunnels[index].CustomDomain = routingCustomDomain(syncmodel.Tunnel{ChannelID: frpcTunnels[index].Name, CustomDomain: frpcTunnels[index].CustomDomain}, vhostHTTPPort)
-		routeDomains[frpcTunnels[index].Name] = frpcTunnels[index].CustomDomain
+		routeDomain := routingCustomDomain(syncmodel.Tunnel{ChannelID: frpcTunnels[index].Name, CustomDomain: frpcTunnels[index].CustomDomain}, vhostHTTPPort)
+		hostHeader, err := frp.BackendHostHeader(frpcTunnels[index].CustomDomain, routeDomain)
+		if err != nil {
+			return syncmodel.ConfigEnvelope{}, err
+		}
+		frpcTunnels[index].HostHeaderRewrite = hostHeader
+		frpcTunnels[index].CustomDomain = routeDomain
+		routeDomains[frpcTunnels[index].Name] = routeDomain
 	}
 	for index := range tunnels {
 		tunnels[index].RouteDomain = routeDomains[tunnels[index].ChannelID]

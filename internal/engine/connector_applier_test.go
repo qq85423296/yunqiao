@@ -104,4 +104,7 @@ func TestCandidateUsesRouteDomainForAdditionalPublicPorts(t *testing.T) {
 	if !strings.Contains(text, `customDomains = ["route-ch-second.yunqiao.local"]`) {
 		t.Fatalf("additional route domain was not used:\n%s", text)
 	}
+	if !strings.Contains(text, `hostHeaderRewrite = "127.0.0.1:37132"`) || strings.Count(text, "hostHeaderRewrite") != 1 {
+		t.Fatalf("additional route does not restore only its public Host:\n%s", text)
+	}
 }

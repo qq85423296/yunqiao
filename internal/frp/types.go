@@ -187,6 +187,26 @@ func normalizeDomain(value string) (string, error) {
 	return parsed.Host, nil
 }
 
+// BackendHostHeader restores the configured public authority only when an
+// additional-port route alias replaced it for frps vhost selection.
+func BackendHostHeader(publicDomain, routeDomain string) (string, error) {
+	publicEntry, err := endpoint.ParseCustomDomain(publicDomain)
+	if err != nil {
+		return "", err
+	}
+	if routeDomain == "" {
+		return "", nil
+	}
+	routeEntry, err := endpoint.ParseCustomDomain(routeDomain)
+	if err != nil {
+		return "", err
+	}
+	if routeEntry.Host == publicEntry.Host {
+		return "", nil
+	}
+	return publicEntry.Canonical, nil
+}
+
 func validateAbsolutePath(path, field string) error {
 	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
 		return fmt.Errorf("%s must be an absolute path", field)
