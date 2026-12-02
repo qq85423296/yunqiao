@@ -264,6 +264,8 @@ CREATE TABLE IF NOT EXISTS devices (
 	agent_version TEXT NOT NULL DEFAULT '',
 	capabilities TEXT NOT NULL DEFAULT '[]',
 	service_state TEXT NOT NULL DEFAULT '',
+	network_phase TEXT NOT NULL DEFAULT '',
+	platform_capabilities TEXT NOT NULL DEFAULT '[]',
 	revoked_at INTEGER NOT NULL DEFAULT 0
 );
 

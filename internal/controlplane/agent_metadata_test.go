@@ -11,14 +11,14 @@ func TestAgentMetadataPersistsAndRejectsInvalidInput(t *testing.T) {
 	service := newPersistentTestService(t, path, clock)
 	enrollment := mustEnrollment(t, service)
 	exchange := mustExchange(t, service, exchangeRequest(enrollment, "metadata-test"))
-	if err := service.RecordAgentMetadata(exchange.DeviceID, "0.3.0", []string{"http", "tcp"}, "running"); err != nil {
+	if err := service.RecordAgentMetadata(exchange.DeviceID, "0.3.0", []string{"http", "tcp"}, "running", []string{"dpapi", "job_object"}, "connected"); err != nil {
 		t.Fatal(err)
 	}
 	device, _ := service.DeviceByID(exchange.DeviceID)
-	if device.AgentVersion != "0.3.0" || device.ServiceState != "running" || len(device.Capabilities) != 2 {
+	if device.AgentVersion != "0.3.0" || device.ServiceState != "running" || len(device.Capabilities) != 2 || device.NetworkPhase != "connected" || len(device.PlatformCapabilities) != 2 {
 		t.Fatalf("agent metadata missing: %+v", device)
 	}
-	if err := service.RecordAgentMetadata(exchange.DeviceID, "bad\nversion", []string{"tcp"}, "running"); err == nil {
+	if err := service.RecordAgentMetadata(exchange.DeviceID, "bad\nversion", []string{"tcp"}, "running", nil, "connected"); err == nil {
 		t.Fatal("control-character metadata accepted")
 	}
 	closeService(t, service)

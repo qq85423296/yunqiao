@@ -467,13 +467,15 @@ func (s *Service) handleLongPoll(w http.ResponseWriter, r *http.Request, deviceI
 		return
 	}
 	var input struct {
-		AgentVersion     string   `json:"agentVersion"`
-		AgentBootID      string   `json:"agentBootID"`
-		ObservedRevision uint64   `json:"observedRevision"`
-		EffectiveHash    string   `json:"effectiveHash"`
-		MaxWaitSeconds   int      `json:"maxWaitSeconds"`
-		Capabilities     []string `json:"capabilities"`
-		ServiceState     string   `json:"service_state"`
+		AgentVersion         string   `json:"agentVersion"`
+		AgentBootID          string   `json:"agentBootID"`
+		ObservedRevision     uint64   `json:"observedRevision"`
+		EffectiveHash        string   `json:"effectiveHash"`
+		MaxWaitSeconds       int      `json:"maxWaitSeconds"`
+		Capabilities         []string `json:"capabilities"`
+		ServiceState         string   `json:"service_state"`
+		PlatformCapabilities []string `json:"platform_capabilities"`
+		NetworkPhase         string   `json:"network_phase"`
 	}
 	if !decodeManagerJSON(w, r, &input) {
 		return
@@ -486,7 +488,7 @@ func (s *Service) handleLongPoll(w http.ResponseWriter, r *http.Request, deviceI
 		writeManagerError(w, err)
 		return
 	}
-	if err := s.control.RecordAgentMetadata(deviceID, input.AgentVersion, input.Capabilities, input.ServiceState); err != nil {
+	if err := s.control.RecordAgentMetadata(deviceID, input.AgentVersion, input.Capabilities, input.ServiceState, input.PlatformCapabilities, input.NetworkPhase); err != nil {
 		writeManagerError(w, err)
 		return
 	}
@@ -589,7 +591,7 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request, deviceID 
 		return
 	}
 	if accepted {
-		if err := s.control.RecordAgentMetadata(deviceID, report.AgentVersion, report.Capabilities, report.ServiceState); err != nil {
+		if err := s.control.RecordAgentMetadata(deviceID, report.AgentVersion, report.Capabilities, report.ServiceState, report.PlatformCapabilities, report.NetworkPhase); err != nil {
 			writeManagerError(w, err)
 			return
 		}

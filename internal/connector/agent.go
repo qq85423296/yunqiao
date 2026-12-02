@@ -25,6 +25,14 @@ const CurrentAgentVersion = "0.3.0"
 // CurrentCapabilities returns a fresh capability list for reports and local status.
 func CurrentCapabilities() []string { return []string{"http", "tcp"} }
 
+// CurrentPlatformCapabilities reports only adapters compiled for this host.
+func CurrentPlatformCapabilities() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"dpapi", "service_sid", "job_object"}
+	}
+	return []string{"atomic_files"}
+}
+
 // AgentConfig contains pairing inputs used only when no valid credentials exist.
 type AgentConfig struct {
 	DataDir          string
@@ -372,6 +380,20 @@ func (a *Agent) Handler() http.Handler {
 				return
 			}
 			writeLocalJSON(w, http.StatusOK, map[string]interface{}{"repair": "started", "service_state": "running"})
+		case "/api/diagnostics/export", "/api/v1/local/connector/diagnostics/export":
+			if !allowLocalMethod(w, r, http.MethodGet) {
+				return
+			}
+			if err := a.authorizeLocalRepair(r); err != nil {
+				writeLocalAPIError(w, http.StatusUnauthorized, "diagnostics_unauthorized", err.Error())
+				return
+			}
+			content, err := a.diagnosticsExport()
+			if err != nil {
+				writeLocalAPIError(w, http.StatusInternalServerError, "diagnostics_export_failed", "诊断导出未通过秘密扫描")
+				return
+			}
+			writeDiagnosticsExport(w, content)
 		case "/api/unbind":
 			if !allowLocalMethod(w, r, http.MethodPost) {
 				return
@@ -487,25 +509,27 @@ func allowLocalMethod(w http.ResponseWriter, r *http.Request, method string) boo
 }
 
 type localStatus struct {
-	Bound               bool           `json:"bound"`
-	ManagerURL          string         `json:"managerUrl,omitempty"`
-	DeviceID            string         `json:"deviceId,omitempty"`
-	RelayInstanceID     string         `json:"relayInstanceId,omitempty"`
-	DesiredRevision     uint64         `json:"desiredRevision"`
-	ObservedRevision    uint64         `json:"observedRevision"`
-	EffectiveHash       string         `json:"effectiveHash,omitempty"`
-	LastSyncTime        *time.Time     `json:"lastSyncTime,omitempty"`
-	ApplyState          string         `json:"applyState"`
-	ManagementConnected bool           `json:"managementConnected"`
-	ManagementState     string         `json:"managementState"`
-	ManagementError     string         `json:"managementError,omitempty"`
-	LastError           string         `json:"lastError,omitempty"`
-	Channels            []LocalChannel `json:"channels"`
-	FRPConnected        bool           `json:"frpConnected"`
-	EngineState         string         `json:"engineState"`
-	Version             string         `json:"version"`
-	Capabilities        []string       `json:"capabilities"`
-	ServiceState        string         `json:"service_state"`
+	Bound                bool           `json:"bound"`
+	ManagerURL           string         `json:"managerUrl,omitempty"`
+	DeviceID             string         `json:"deviceId,omitempty"`
+	RelayInstanceID      string         `json:"relayInstanceId,omitempty"`
+	DesiredRevision      uint64         `json:"desiredRevision"`
+	ObservedRevision     uint64         `json:"observedRevision"`
+	EffectiveHash        string         `json:"effectiveHash,omitempty"`
+	LastSyncTime         *time.Time     `json:"lastSyncTime,omitempty"`
+	ApplyState           string         `json:"applyState"`
+	ManagementConnected  bool           `json:"managementConnected"`
+	ManagementState      string         `json:"managementState"`
+	ManagementError      string         `json:"managementError,omitempty"`
+	LastError            string         `json:"lastError,omitempty"`
+	Channels             []LocalChannel `json:"channels"`
+	FRPConnected         bool           `json:"frpConnected"`
+	EngineState          string         `json:"engineState"`
+	Version              string         `json:"version"`
+	Capabilities         []string       `json:"capabilities"`
+	ServiceState         string         `json:"service_state"`
+	NetworkPhase         string         `json:"network_phase"`
+	PlatformCapabilities []string       `json:"platform_capabilities,omitempty"`
 }
 
 func (a *Agent) status() localStatus {
@@ -524,6 +548,7 @@ func (a *Agent) status() localStatus {
 	status := localStatus{
 		Bound: bound, Version: a.version, FRPConnected: false, EngineState: "not_started",
 		Capabilities: CurrentCapabilities(), ServiceState: "running",
+		NetworkPhase: "waiting_network", PlatformCapabilities: CurrentPlatformCapabilities(),
 		ManagementState: managementState, ApplyState: applyState, LastError: lastError,
 		Channels: []LocalChannel{},
 	}
@@ -556,6 +581,8 @@ func (a *Agent) status() localStatus {
 		}
 		status.EngineState = syncStatus.EngineState
 		status.FRPConnected = syncStatus.EngineState == "running"
+		status.NetworkPhase = syncStatus.NetworkPhase
+		status.PlatformCapabilities = syncStatus.PlatformCapabilities
 	}
 	return status
 }

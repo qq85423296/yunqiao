@@ -83,9 +83,26 @@ func (r *OfficialClientRunner) Restart(ctx context.Context, launch ClientLaunch)
 	command.Env = engineEnvironment(secrets)
 	command.Stdout = logFile
 	command.Stderr = logFile
+	job, err := newClientProcessJob()
+	if err != nil {
+		logFile.Close()
+		return err
+	}
 	if err := command.Start(); err != nil {
+		if job != nil {
+			_ = job.Close()
+		}
 		logFile.Close()
 		return fmt.Errorf("start official frpc: %w", err)
+	}
+	if err := assignClientProcess(job, command); err != nil {
+		_ = command.Process.Kill()
+		_, _ = command.Process.Wait()
+		if job != nil {
+			_ = job.Close()
+		}
+		_ = logFile.Close()
+		return err
 	}
 	done := make(chan struct{})
 	r.cmd = command
@@ -95,6 +112,9 @@ func (r *OfficialClientRunner) Restart(ctx context.Context, launch ClientLaunch)
 	r.logFile = logFile
 	go func() {
 		err := command.Wait()
+		if job != nil {
+			_ = job.Close()
+		}
 		_ = logFile.Close()
 		// Closing done publishes exitErr to waiters without requiring the
 		// runner mutex, which Restart holds while performing health checks.

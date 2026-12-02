@@ -112,15 +112,23 @@ func (s *Service) MarkRelayStopped(deviceID string) error {
 
 // RecordAgentMetadata persists secret-free agent contract and service state from
 // an already authenticated device. Empty values preserve legacy-agent compatibility.
-func (s *Service) RecordAgentMetadata(deviceID, agentVersion string, capabilities []string, serviceState string) error {
+func (s *Service) RecordAgentMetadata(deviceID, agentVersion string, capabilities []string, serviceState string, platformCapabilities []string, networkPhase string) error {
 	agentVersion = strings.TrimSpace(agentVersion)
 	serviceState = strings.TrimSpace(serviceState)
-	if !validAgentMetadataText(agentVersion, 64) || !validAgentMetadataText(serviceState, 32) || len(capabilities) > 16 {
+	networkPhase = strings.TrimSpace(networkPhase)
+	switch networkPhase {
+	case "", "waiting_network", "reconnecting", "connected", "revoked":
+	default:
+		return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "network phase is unsupported"}
+	}
+	if !validAgentMetadataText(agentVersion, 64) || !validAgentMetadataText(serviceState, 32) || len(capabilities) > 16 || len(platformCapabilities) > 16 {
 		return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "agent metadata exceeds its safe schema"}
 	}
-	for _, capability := range capabilities {
-		if !validAgentMetadataText(capability, 32) {
-			return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "agent capability contains invalid characters"}
+	for _, list := range [][]string{capabilities, platformCapabilities} {
+		for _, capability := range list {
+			if !validAgentMetadataText(capability, 32) {
+				return &Error{Code: "invalid_agent_metadata", Status: http.StatusBadRequest, Message: "agent capability contains invalid characters"}
+			}
 		}
 	}
 	s.mu.Lock()
@@ -130,13 +138,15 @@ func (s *Service) RecordAgentMetadata(deviceID, agentVersion string, capabilitie
 		return &Error{Code: "device_not_found", Status: http.StatusNotFound, Message: "device was not found"}
 	}
 	if s.store != nil {
-		if err := s.store.UpdateAgentMetadata(deviceID, agentVersion, capabilities, serviceState); err != nil {
+		if err := s.store.UpdateAgentMetadata(deviceID, agentVersion, capabilities, serviceState, platformCapabilities, networkPhase); err != nil {
 			return internalError()
 		}
 	}
 	record.agentVersion = agentVersion
 	record.capabilities = append([]string(nil), capabilities...)
 	record.serviceState = serviceState
+	record.platformCapabilities = append([]string(nil), platformCapabilities...)
+	record.networkPhase = networkPhase
 	s.devices[deviceID] = record
 	return nil
 }

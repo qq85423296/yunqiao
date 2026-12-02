@@ -29,6 +29,8 @@ func (s *Store) ensureDeviceMetadataColumns() error {
 		{name: "agent_version", ddl: "ALTER TABLE devices ADD COLUMN agent_version TEXT NOT NULL DEFAULT ''"},
 		{name: "capabilities", ddl: "ALTER TABLE devices ADD COLUMN capabilities TEXT NOT NULL DEFAULT '[]'"},
 		{name: "service_state", ddl: "ALTER TABLE devices ADD COLUMN service_state TEXT NOT NULL DEFAULT ''"},
+		{name: "network_phase", ddl: "ALTER TABLE devices ADD COLUMN network_phase TEXT NOT NULL DEFAULT ''"},
+		{name: "platform_capabilities", ddl: "ALTER TABLE devices ADD COLUMN platform_capabilities TEXT NOT NULL DEFAULT '[]'"},
 	} {
 		if columns[addition.name] {
 			continue
@@ -64,14 +66,18 @@ func deviceMetadataColumns(db *sql.DB) (map[string]bool, error) {
 }
 
 // UpdateAgentMetadata stores only secret-free connector contract metadata.
-func (s *Store) UpdateAgentMetadata(deviceID, agentVersion string, capabilities []string, serviceState string) error {
+func (s *Store) UpdateAgentMetadata(deviceID, agentVersion string, capabilities []string, serviceState string, platformCapabilities []string, networkPhase string) error {
 	encoded, err := json.Marshal(capabilities)
 	if err != nil {
 		return err
 	}
+	platformEncoded, err := json.Marshal(platformCapabilities)
+	if err != nil {
+		return err
+	}
 	result, err := s.db.Exec(`
-		UPDATE devices SET agent_version = ?, capabilities = ?, service_state = ? WHERE device_id = ?`,
-		agentVersion, string(encoded), serviceState, deviceID)
+		UPDATE devices SET agent_version = ?, capabilities = ?, service_state = ?, platform_capabilities = ?, network_phase = ? WHERE device_id = ?`,
+		agentVersion, string(encoded), serviceState, string(platformEncoded), networkPhase, deviceID)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	credentialsFilename = "credentials.json"
-	attemptFilename     = "pairing-attempt"
-	repairTokenFilename = "local-repair-token"
+	credentialsFilename    = "credentials.json"
+	credentialBlobFilename = "credential_blob"
+	attemptFilename        = "pairing-attempt"
+	repairTokenFilename    = "local-repair-token"
 )
 
 // Credentials is the secret local state needed after a successful exchange.
@@ -109,7 +111,8 @@ func NewStore(dataDir string) (*Store, error) {
 	return store, nil
 }
 
-// SaveCredentials validates and atomically replaces credentials.json with mode 0600.
+// SaveCredentials validates and atomically replaces the platform credential
+// store. Windows uses DPAPI credential_blob; other platforms retain 0600 JSON.
 func (s *Store) SaveCredentials(credentials Credentials) error {
 	if err := credentials.Validate(); err != nil {
 		return err
@@ -119,15 +122,73 @@ func (s *Store) SaveCredentials(credentials Credentials) error {
 		return fmt.Errorf("encode credentials: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	return s.writeAtomic(credentialsFilename, encoded)
+	name, payload, err := protectCredentialPayload(encoded)
+	if err != nil {
+		return err
+	}
+	if err := s.writeAtomic(name, payload); err != nil {
+		return err
+	}
+	if name != credentialsFilename {
+		if err := s.verifyProtectedCredentials(credentials); err != nil {
+			return fmt.Errorf("verify protected credential migration: %w", err)
+		}
+		if err := os.Remove(filepath.Join(s.dir, credentialsFilename)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove legacy plaintext credentials after verified migration: %w", err)
+		}
+	}
+	return nil
 }
 
-// LoadCredentials decodes and validates the complete credential file.
+func (s *Store) verifyProtectedCredentials(expected Credentials) error {
+	encoded, err := os.ReadFile(filepath.Join(s.dir, credentialBlobFilename))
+	if err != nil {
+		return err
+	}
+	plaintext, err := unprotectCredentialPayload(encoded)
+	if err != nil {
+		return err
+	}
+	actual, err := decodeCredentials(plaintext)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		return fmt.Errorf("protected credential content differs after migration")
+	}
+	return nil
+}
+
+// LoadCredentials prefers the protected blob, then validates a legacy JSON file.
+// A valid legacy file is migrated only after the new protected file round-trips.
 func (s *Store) LoadCredentials() (Credentials, error) {
-	encoded, err := os.ReadFile(filepath.Join(s.dir, credentialsFilename))
+	encoded, err := os.ReadFile(filepath.Join(s.dir, credentialBlobFilename))
+	legacyMigration := false
+	if err == nil {
+		encoded, err = unprotectCredentialPayload(encoded)
+		if err != nil {
+			return Credentials{}, fmt.Errorf("decrypt credential blob: %w", err)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		legacyMigration = protectedCredentialsAvailable
+		encoded, err = os.ReadFile(filepath.Join(s.dir, credentialsFilename))
+	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("read credentials: %w", err)
 	}
+	credentials, err := decodeCredentials(encoded)
+	if err != nil {
+		return Credentials{}, err
+	}
+	if legacyMigration {
+		if err := s.SaveCredentials(credentials); err != nil {
+			return Credentials{}, fmt.Errorf("migrate credentials to protected storage: %w", err)
+		}
+	}
+	return credentials, nil
+}
+
+func decodeCredentials(encoded []byte) (Credentials, error) {
 	var credentials Credentials
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()

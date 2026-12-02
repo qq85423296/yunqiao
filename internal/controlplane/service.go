@@ -75,34 +75,36 @@ type attemptRecord struct {
 }
 
 type deviceRecord struct {
-	deviceID            string
-	enrollmentID        string
-	name                string
-	platform            string
-	arch                string
-	createdAt           time.Time
-	controlTokenHash    [sha256.Size]byte
-	dataTokenHash       [sha256.Size]byte
-	dataToken           string
-	dataTokenNonce      []byte
-	dataTokenCiphertext []byte
-	status              string
-	startDisabled       bool
-	revocationEpoch     uint64
-	relay               protocol.RelayInstance
-	allocationIndex     int
-	desiredRevision     uint64
-	observedRevision    uint64
-	lastError           string
-	localCleanup        string
-	dataPlaneState      string
-	controlRevoked      bool
-	externalAccess      string
-	agentVersion        string
-	capabilities        []string
-	serviceState        string
-	revokedAt           time.Time
-	lastManagementAt    time.Time
+	deviceID             string
+	enrollmentID         string
+	name                 string
+	platform             string
+	arch                 string
+	createdAt            time.Time
+	controlTokenHash     [sha256.Size]byte
+	dataTokenHash        [sha256.Size]byte
+	dataToken            string
+	dataTokenNonce       []byte
+	dataTokenCiphertext  []byte
+	status               string
+	startDisabled        bool
+	revocationEpoch      uint64
+	relay                protocol.RelayInstance
+	allocationIndex      int
+	desiredRevision      uint64
+	observedRevision     uint64
+	lastError            string
+	localCleanup         string
+	dataPlaneState       string
+	controlRevoked       bool
+	externalAccess       string
+	agentVersion         string
+	capabilities         []string
+	serviceState         string
+	networkPhase         string
+	platformCapabilities []string
+	revokedAt            time.Time
+	lastManagementAt     time.Time
 }
 
 // Service owns enrollment, idempotency, device allocation, throttling and
@@ -813,56 +815,60 @@ func publicDevice(record deviceRecord) protocol.Device {
 		}
 	}
 	return protocol.Device{
-		DeviceID:         record.deviceID,
-		Name:             record.name,
-		Platform:         record.platform,
-		Arch:             record.arch,
-		CreatedAt:        record.createdAt,
-		RelayInstance:    record.relay,
-		Status:           record.status,
-		StartDisabled:    record.startDisabled,
-		RevocationEpoch:  record.revocationEpoch,
-		DesiredRevision:  record.desiredRevision,
-		ObservedRevision: record.observedRevision,
-		LastError:        record.lastError,
-		LocalCleanup:     record.localCleanup,
-		DataPlaneState:   record.dataPlaneState,
-		ControlRevoked:   record.controlRevoked,
-		ExternalAccess:   record.externalAccess,
-		AgentVersion:     record.agentVersion,
-		Capabilities:     append([]string(nil), record.capabilities...),
-		ServiceState:     record.serviceState,
-		ManagementState:  managementState,
-		LastManagementAt: record.lastManagementAt,
+		DeviceID:             record.deviceID,
+		Name:                 record.name,
+		Platform:             record.platform,
+		Arch:                 record.arch,
+		CreatedAt:            record.createdAt,
+		RelayInstance:        record.relay,
+		Status:               record.status,
+		StartDisabled:        record.startDisabled,
+		RevocationEpoch:      record.revocationEpoch,
+		DesiredRevision:      record.desiredRevision,
+		ObservedRevision:     record.observedRevision,
+		LastError:            record.lastError,
+		LocalCleanup:         record.localCleanup,
+		DataPlaneState:       record.dataPlaneState,
+		ControlRevoked:       record.controlRevoked,
+		ExternalAccess:       record.externalAccess,
+		AgentVersion:         record.agentVersion,
+		Capabilities:         append([]string(nil), record.capabilities...),
+		ServiceState:         record.serviceState,
+		NetworkPhase:         record.networkPhase,
+		PlatformCapabilities: append([]string(nil), record.platformCapabilities...),
+		ManagementState:      managementState,
+		LastManagementAt:     record.lastManagementAt,
 	}
 }
 
 func (d deviceRecord) persistent() persist.Device {
 	return persist.Device{
-		DeviceID:            d.deviceID,
-		EnrollmentID:        d.enrollmentID,
-		Name:                d.name,
-		Platform:            d.platform,
-		Arch:                d.arch,
-		CreatedAt:           d.createdAt,
-		ControlTokenHash:    d.controlTokenHash,
-		DataTokenHash:       d.dataTokenHash,
-		DataTokenNonce:      d.dataTokenNonce,
-		DataTokenCiphertext: d.dataTokenCiphertext,
-		Status:              d.status,
-		StartDisabled:       d.startDisabled,
-		RevocationEpoch:     d.revocationEpoch,
-		DesiredRevision:     d.desiredRevision,
-		ObservedRevision:    d.observedRevision,
-		LastError:           d.lastError,
-		LocalCleanup:        d.localCleanup,
-		DataPlaneState:      d.dataPlaneState,
-		ControlRevoked:      d.controlRevoked,
-		ExternalAccess:      d.externalAccess,
-		AgentVersion:        d.agentVersion,
-		Capabilities:        append([]string(nil), d.capabilities...),
-		ServiceState:        d.serviceState,
-		RevokedAt:           d.revokedAt,
+		DeviceID:             d.deviceID,
+		EnrollmentID:         d.enrollmentID,
+		Name:                 d.name,
+		Platform:             d.platform,
+		Arch:                 d.arch,
+		CreatedAt:            d.createdAt,
+		ControlTokenHash:     d.controlTokenHash,
+		DataTokenHash:        d.dataTokenHash,
+		DataTokenNonce:       d.dataTokenNonce,
+		DataTokenCiphertext:  d.dataTokenCiphertext,
+		Status:               d.status,
+		StartDisabled:        d.startDisabled,
+		RevocationEpoch:      d.revocationEpoch,
+		DesiredRevision:      d.desiredRevision,
+		ObservedRevision:     d.observedRevision,
+		LastError:            d.lastError,
+		LocalCleanup:         d.localCleanup,
+		DataPlaneState:       d.dataPlaneState,
+		ControlRevoked:       d.controlRevoked,
+		ExternalAccess:       d.externalAccess,
+		AgentVersion:         d.agentVersion,
+		Capabilities:         append([]string(nil), d.capabilities...),
+		ServiceState:         d.serviceState,
+		NetworkPhase:         d.networkPhase,
+		PlatformCapabilities: append([]string(nil), d.platformCapabilities...),
+		RevokedAt:            d.revokedAt,
 		Relay: persist.RelayAllocation{
 			RelayInstanceID: d.relay.RelayInstanceID,
 			AllocationIndex: d.allocationIndex,
@@ -899,18 +905,20 @@ func deviceFromPersist(stored persist.Device) deviceRecord {
 			DesiredState:    stored.Relay.DesiredState,
 			EngineState:     stored.Relay.EngineState,
 		},
-		allocationIndex:  stored.Relay.AllocationIndex,
-		desiredRevision:  stored.DesiredRevision,
-		observedRevision: stored.ObservedRevision,
-		lastError:        stored.LastError,
-		localCleanup:     stored.LocalCleanup,
-		dataPlaneState:   stored.DataPlaneState,
-		controlRevoked:   stored.ControlRevoked,
-		externalAccess:   stored.ExternalAccess,
-		agentVersion:     stored.AgentVersion,
-		capabilities:     append([]string(nil), stored.Capabilities...),
-		serviceState:     stored.ServiceState,
-		revokedAt:        stored.RevokedAt,
+		allocationIndex:      stored.Relay.AllocationIndex,
+		desiredRevision:      stored.DesiredRevision,
+		observedRevision:     stored.ObservedRevision,
+		lastError:            stored.LastError,
+		localCleanup:         stored.LocalCleanup,
+		dataPlaneState:       stored.DataPlaneState,
+		controlRevoked:       stored.ControlRevoked,
+		externalAccess:       stored.ExternalAccess,
+		agentVersion:         stored.AgentVersion,
+		capabilities:         append([]string(nil), stored.Capabilities...),
+		serviceState:         stored.ServiceState,
+		networkPhase:         stored.NetworkPhase,
+		platformCapabilities: append([]string(nil), stored.PlatformCapabilities...),
+		revokedAt:            stored.RevokedAt,
 	}
 }
 

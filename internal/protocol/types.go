@@ -55,27 +55,29 @@ type ExchangeResponse struct {
 
 // Device is the credential-free administrator view of a paired device.
 type Device struct {
-	DeviceID         string        `json:"device_id"`
-	Name             string        `json:"name"`
-	Platform         string        `json:"platform"`
-	Arch             string        `json:"arch"`
-	CreatedAt        time.Time     `json:"created_at"`
-	RelayInstance    RelayInstance `json:"relay_instance"`
-	Status           string        `json:"status"`
-	StartDisabled    bool          `json:"start_disabled"`
-	RevocationEpoch  uint64        `json:"revocation_epoch"`
-	DesiredRevision  uint64        `json:"desired_revision"`
-	ObservedRevision uint64        `json:"observed_revision"`
-	LastError        string        `json:"last_error"`
-	LocalCleanup     string        `json:"local_cleanup"`
-	DataPlaneState   string        `json:"data_plane_state"`
-	ControlRevoked   bool          `json:"control_revoked"`
-	ExternalAccess   string        `json:"external_access"`
-	AgentVersion     string        `json:"agent_version,omitempty"`
-	Capabilities     []string      `json:"capabilities,omitempty"`
-	ServiceState     string        `json:"service_state,omitempty"`
-	ManagementState  string        `json:"management_state,omitempty"`
-	LastManagementAt time.Time     `json:"last_management_at,omitempty"`
+	DeviceID             string        `json:"device_id"`
+	Name                 string        `json:"name"`
+	Platform             string        `json:"platform"`
+	Arch                 string        `json:"arch"`
+	CreatedAt            time.Time     `json:"created_at"`
+	RelayInstance        RelayInstance `json:"relay_instance"`
+	Status               string        `json:"status"`
+	StartDisabled        bool          `json:"start_disabled"`
+	RevocationEpoch      uint64        `json:"revocation_epoch"`
+	DesiredRevision      uint64        `json:"desired_revision"`
+	ObservedRevision     uint64        `json:"observed_revision"`
+	LastError            string        `json:"last_error"`
+	LocalCleanup         string        `json:"local_cleanup"`
+	DataPlaneState       string        `json:"data_plane_state"`
+	ControlRevoked       bool          `json:"control_revoked"`
+	ExternalAccess       string        `json:"external_access"`
+	AgentVersion         string        `json:"agent_version,omitempty"`
+	Capabilities         []string      `json:"capabilities,omitempty"`
+	ServiceState         string        `json:"service_state,omitempty"`
+	NetworkPhase         string        `json:"network_phase,omitempty"`
+	PlatformCapabilities []string      `json:"platform_capabilities,omitempty"`
+	ManagementState      string        `json:"management_state,omitempty"`
+	LastManagementAt     time.Time     `json:"last_management_at,omitempty"`
 }
 
 // DeviceList is returned by the administrator device list endpoint.

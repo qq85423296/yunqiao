@@ -32,6 +32,8 @@ type SyncState struct {
 	LastError            string     `json:"lastError,omitempty"`
 	LastSyncTime         *time.Time `json:"lastSyncTime,omitempty"`
 	ApplyState           string     `json:"applyState,omitempty"`
+	NetworkPhase         string     `json:"network_phase,omitempty"`
+	Revoked              bool       `json:"revoked,omitempty"`
 	CompletedDiagnostics []string   `json:"completedDiagnostics,omitempty"`
 }
 
@@ -47,6 +49,14 @@ func (s SyncState) validate() error {
 	}
 	if s.LastSyncTime != nil && s.LastSyncTime.IsZero() {
 		return fmt.Errorf("sync state last sync time is invalid")
+	}
+	switch s.NetworkPhase {
+	case "", "waiting_network", "reconnecting", "connected", "revoked":
+	default:
+		return fmt.Errorf("sync state network phase is invalid")
+	}
+	if s.Revoked != (s.NetworkPhase == "revoked") {
+		return fmt.Errorf("sync state revocation and network phase disagree")
 	}
 	seen := make(map[string]struct{}, len(s.CompletedDiagnostics))
 	for _, taskID := range s.CompletedDiagnostics {
@@ -153,7 +163,7 @@ func (s *Store) BackupForRebind(now time.Time) (string, error) {
 		return "", fmt.Errorf("secure rebind backup: %w", err)
 	}
 	for _, name := range []string{
-		credentialsFilename, attemptFilename, syncStateFilename, lastGoodConfigFilename,
+		credentialsFilename, credentialBlobFilename, attemptFilename, syncStateFilename, lastGoodConfigFilename,
 		"frpc.toml", "frpc-boot-id", "managed-frpc.toml", "managed-frpc.backup", "managed", "engine",
 	} {
 		source := filepath.Join(s.dir, name)

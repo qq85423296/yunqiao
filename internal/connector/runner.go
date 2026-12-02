@@ -59,23 +59,25 @@ type LocalChannel struct {
 
 // RunnerStatus separates manager connectivity, configuration and engine state.
 type RunnerStatus struct {
-	AgentBootID         string         `json:"agentBootId"`
-	ReportSeq           uint64         `json:"reportSeq"`
-	ManagementConnected bool           `json:"managementConnected"`
-	ManagementState     string         `json:"managementState"`
-	ManagementError     string         `json:"managementError,omitempty"`
-	DesiredRevision     uint64         `json:"desiredRevision"`
-	ObservedRevision    uint64         `json:"observedRevision"`
-	EffectiveHash       string         `json:"effectiveHash,omitempty"`
-	ApplyState          string         `json:"applyState"`
-	EngineState         string         `json:"engineState"`
-	FrpcBootID          string         `json:"frpcBootId,omitempty"`
-	AgentVersion        string         `json:"agentVersion"`
-	Capabilities        []string       `json:"capabilities,omitempty"`
-	ServiceState        string         `json:"service_state"`
-	LastError           string         `json:"lastError,omitempty"`
-	LastSyncTime        *time.Time     `json:"lastSyncTime,omitempty"`
-	Channels            []LocalChannel `json:"channels"`
+	AgentBootID          string         `json:"agentBootId"`
+	ReportSeq            uint64         `json:"reportSeq"`
+	ManagementConnected  bool           `json:"managementConnected"`
+	ManagementState      string         `json:"managementState"`
+	ManagementError      string         `json:"managementError,omitempty"`
+	DesiredRevision      uint64         `json:"desiredRevision"`
+	ObservedRevision     uint64         `json:"observedRevision"`
+	EffectiveHash        string         `json:"effectiveHash,omitempty"`
+	ApplyState           string         `json:"applyState"`
+	EngineState          string         `json:"engineState"`
+	FrpcBootID           string         `json:"frpcBootId,omitempty"`
+	AgentVersion         string         `json:"agentVersion"`
+	Capabilities         []string       `json:"capabilities,omitempty"`
+	ServiceState         string         `json:"service_state"`
+	NetworkPhase         string         `json:"network_phase"`
+	PlatformCapabilities []string       `json:"platform_capabilities,omitempty"`
+	LastError            string         `json:"lastError,omitempty"`
+	LastSyncTime         *time.Time     `json:"lastSyncTime,omitempty"`
+	Channels             []LocalChannel `json:"channels"`
 }
 
 // Runner owns a single device's synchronization loop and durable state writes.
@@ -100,6 +102,9 @@ type Runner struct {
 	managementError      string
 	frpcBootID           string
 	engineState          string
+	networkPhase         string
+	networkWake          chan struct{}
+	customSleep          bool
 	channels             []LocalChannel
 	completedDiagnostics map[string]struct{}
 }
@@ -159,7 +164,8 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 		store: store, credentials: config.Credentials, agentVersion: config.AgentVersion,
 		client: client, applier: applier, backoff: backoff, sleep: sleep, random: random,
 		now: now, maxWait: maxWait, applyTimeout: applyTimeout,
-		managementState: "offline", engineState: "not_started",
+		managementState: "offline", engineState: "not_started", networkPhase: "waiting_network",
+		networkWake: make(chan struct{}, 1), customSleep: config.Sleep != nil,
 		completedDiagnostics: make(map[string]struct{}),
 		dialContext:          (&net.Dialer{}).DialContext,
 	}
@@ -182,6 +188,12 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 		state.ApplyState = "idle"
 	}
 	runner.state = state
+	if state.NetworkPhase != "" {
+		runner.networkPhase = state.NetworkPhase
+	}
+	if state.Revoked {
+		runner.engineState = "stopped"
+	}
 	for _, taskID := range state.CompletedDiagnostics {
 		runner.completedDiagnostics[taskID] = struct{}{}
 	}
@@ -220,6 +232,7 @@ func (r *Runner) Status() RunnerStatus {
 		ObservedRevision: r.state.CurrentRevision, EffectiveHash: r.state.EffectiveHash,
 		ApplyState: r.state.ApplyState, EngineState: r.engineState, FrpcBootID: r.frpcBootID,
 		AgentVersion: r.agentVersion, Capabilities: CurrentCapabilities(), ServiceState: "running",
+		NetworkPhase: r.networkPhase, PlatformCapabilities: CurrentPlatformCapabilities(),
 		LastError: r.state.LastError, LastSyncTime: lastSync,
 		Channels: append([]LocalChannel(nil), r.channels...),
 	}
@@ -228,6 +241,9 @@ func (r *Runner) Status() RunnerStatus {
 // Run maintains the management session until cancellation. A management outage
 // never stops the Applier and never alters the last good configuration.
 func (r *Runner) Run(ctx context.Context) error {
+	if r.state.Revoked || r.networkPhase == "revoked" {
+		return nil
+	}
 	// A process restart must restore the cached last-good frpc configuration
 	// before waiting for a newer manager revision. Persisted observed_healthy
 	// alone is not evidence that the new process is actually running.
@@ -251,6 +267,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			AgentVersion: r.agentVersion, AgentBootID: snapshot.AgentBootID,
 			ObservedRevision: snapshot.ObservedRevision, EffectiveHash: snapshot.EffectiveHash,
 			MaxWaitSeconds: r.maxWait, Capabilities: CurrentCapabilities(), ServiceState: "running",
+			PlatformCapabilities: CurrentPlatformCapabilities(), NetworkPhase: snapshot.NetworkPhase,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -258,13 +275,22 @@ func (r *Runner) Run(ctx context.Context) error {
 				return nil
 			}
 			r.setManagement(false, err)
-			if err := r.sleep(ctx, backoff.next()); err != nil {
+			var httpError *SyncHTTPError
+			if errors.As(err, &httpError) && httpError.Status == http.StatusUnauthorized && httpError.Code == "device_unauthorized" {
+				if revokeErr := r.markRevoked(ctx); revokeErr != nil {
+					return revokeErr
+				}
+				return nil
+			}
+			r.markNetworkDisconnected()
+			if err := r.waitRetry(ctx, backoff.next()); err != nil {
 				return nil
 			}
 			continue
 		}
 		backoff.reset()
 		r.setManagement(true, nil)
+		r.setNetworkPhase("connected")
 		if err := r.markManagerContact(); err != nil {
 			return r.failRun(err)
 		}
@@ -312,6 +338,67 @@ func (r *Runner) setManagement(connected bool, err error) {
 	r.managementState = "offline"
 	if err != nil {
 		r.managementError = r.redactError(err, "")
+	}
+}
+
+func (r *Runner) setNetworkPhase(phase string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.networkPhase = phase
+	r.state.NetworkPhase = phase
+	if phase == "revoked" {
+		r.state.Revoked = true
+	}
+}
+
+func (r *Runner) markNetworkDisconnected() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.networkPhase != "waiting_network" {
+		r.networkPhase = "reconnecting"
+		r.state.NetworkPhase = "reconnecting"
+	}
+}
+
+func (r *Runner) markRevoked(ctx context.Context) error {
+	r.mu.Lock()
+	r.networkPhase = "revoked"
+	r.engineState = "stopped"
+	r.state.NetworkPhase = "revoked"
+	r.state.Revoked = true
+	r.state.LastError = "manager revoked or rejected this device identity"
+	err := r.store.SaveSyncState(r.state)
+	r.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("persist revoked connector state: %w", err)
+	}
+	if err := r.applier.Stop(ctx); err != nil {
+		return fmt.Errorf("stop frpc after manager revocation: %w", err)
+	}
+	return nil
+}
+
+// NotifyNetworkChange wakes one ordinary retry wait without creating a second Runner.
+func (r *Runner) NotifyNetworkChange() {
+	select {
+	case r.networkWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) waitRetry(ctx context.Context, delay time.Duration) error {
+	if r.customSleep {
+		return r.sleep(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.networkWake:
+		return nil
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -459,6 +546,7 @@ func (r *Runner) finishApplyWithError(ctx context.Context, envelope syncmodel.Co
 		FrpcBootID: r.frpcBootID, ApplyState: state, LastErrorCode: code,
 		LastError: r.state.LastError, AgentVersion: r.agentVersion,
 		Capabilities: CurrentCapabilities(), ServiceState: "running",
+		PlatformCapabilities: CurrentPlatformCapabilities(), NetworkPhase: r.networkPhase,
 		ReportedAt: now, LocalChecks: sanitizeChecks(outcome.LocalChecks, r.credentials, envelope.DataPlane.Token),
 	}
 	r.mu.Unlock()

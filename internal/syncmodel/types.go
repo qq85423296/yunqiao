@@ -58,22 +58,24 @@ type ConfigEnvelope struct {
 
 // ApplyReport is the connector's observed state, never an echo of secret configuration.
 type ApplyReport struct {
-	DeviceID         string    `json:"device_id"`
-	DesiredRevision  uint64    `json:"desired_revision"`
-	ObservedRevision uint64    `json:"observed_revision"`
-	EffectiveHash    string    `json:"effective_hash"`
-	AttemptID        string    `json:"attempt_id"`
-	ReportSeq        uint64    `json:"report_seq"`
-	AgentBootID      string    `json:"agent_boot_id"`
-	FrpcBootID       string    `json:"frpc_boot_id"`
-	ApplyState       string    `json:"apply_state"`
-	LastErrorCode    string    `json:"last_error_code,omitempty"`
-	LastError        string    `json:"last_error,omitempty"`
-	AgentVersion     string    `json:"agent_version"`
-	Capabilities     []string  `json:"capabilities,omitempty"`
-	ServiceState     string    `json:"service_state,omitempty"`
-	ReportedAt       time.Time `json:"reported_at"`
-	LocalChecks      []Check   `json:"local_checks,omitempty"`
+	DeviceID             string    `json:"device_id"`
+	DesiredRevision      uint64    `json:"desired_revision"`
+	ObservedRevision     uint64    `json:"observed_revision"`
+	EffectiveHash        string    `json:"effective_hash"`
+	AttemptID            string    `json:"attempt_id"`
+	ReportSeq            uint64    `json:"report_seq"`
+	AgentBootID          string    `json:"agent_boot_id"`
+	FrpcBootID           string    `json:"frpc_boot_id"`
+	ApplyState           string    `json:"apply_state"`
+	LastErrorCode        string    `json:"last_error_code,omitempty"`
+	LastError            string    `json:"last_error,omitempty"`
+	AgentVersion         string    `json:"agent_version"`
+	Capabilities         []string  `json:"capabilities,omitempty"`
+	ServiceState         string    `json:"service_state,omitempty"`
+	PlatformCapabilities []string  `json:"platform_capabilities,omitempty"`
+	NetworkPhase         string    `json:"network_phase,omitempty"`
+	ReportedAt           time.Time `json:"reported_at"`
+	LocalChecks          []Check   `json:"local_checks,omitempty"`
 }
 
 // Check is one observed diagnostic fragment with its independent source.

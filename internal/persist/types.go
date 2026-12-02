@@ -34,31 +34,33 @@ type Attempt struct {
 // Device is the private manager record. Data token fields contain AES-GCM
 // output, never plaintext. Public projections are built by controlplane.
 type Device struct {
-	DeviceID            string
-	EnrollmentID        string
-	Name                string
-	Platform            string
-	Arch                string
-	CreatedAt           time.Time
-	ControlTokenHash    [32]byte
-	DataTokenHash       [32]byte
-	DataTokenNonce      []byte
-	DataTokenCiphertext []byte
-	Status              string
-	StartDisabled       bool
-	RevocationEpoch     uint64
-	DesiredRevision     uint64
-	ObservedRevision    uint64
-	LastError           string
-	LocalCleanup        string
-	DataPlaneState      string
-	ControlRevoked      bool
-	ExternalAccess      string
-	AgentVersion        string
-	Capabilities        []string
-	ServiceState        string
-	RevokedAt           time.Time
-	Relay               RelayAllocation
+	DeviceID             string
+	EnrollmentID         string
+	Name                 string
+	Platform             string
+	Arch                 string
+	CreatedAt            time.Time
+	ControlTokenHash     [32]byte
+	DataTokenHash        [32]byte
+	DataTokenNonce       []byte
+	DataTokenCiphertext  []byte
+	Status               string
+	StartDisabled        bool
+	RevocationEpoch      uint64
+	DesiredRevision      uint64
+	ObservedRevision     uint64
+	LastError            string
+	LocalCleanup         string
+	DataPlaneState       string
+	ControlRevoked       bool
+	ExternalAccess       string
+	AgentVersion         string
+	Capabilities         []string
+	ServiceState         string
+	NetworkPhase         string
+	PlatformCapabilities []string
+	RevokedAt            time.Time
+	Relay                RelayAllocation
 }
 
 // RelayAllocation is the durable port and desired lifecycle allocation.
