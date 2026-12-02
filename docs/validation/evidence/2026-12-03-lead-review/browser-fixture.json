@@ -1,0 +1,651 @@
+{
+  "ok": true,
+  "backend": "Node fixture HTTP server only; formal Go backend and real frp were not integration-tested",
+  "projectPort": 37000,
+  "url": "http://127.0.0.1:37000",
+  "passed": 109,
+  "total": 109,
+  "results": [
+    {
+      "name": "首次安装显示密码与管理中心地址设置",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "manager 设备位于访问通道之前且无独立诊断菜单",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "首次设置后自动登录",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "错误密码返回 401 且不进入控制台",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "管理中心运行状态使用中文",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "Admin token 仅写入 sessionStorage",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "首页展示真实流量统计与通道对比图",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "自动验证等待首次探测不伪造通过",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "1440 监控首页无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "流量对比图无内部横向滚动",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "立即验证由真实 HTTP 响应更新状态",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "设备管理仅保留操作与设备表格",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "材料生成错误后按钮可重试",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "材料包含四个正式字段与复制操作",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "一键复制接入材料按钮包含三行完整材料",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "绑定秘密未进入 localStorage",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "Clipboard 被拒绝时仍成功复制三行接入材料且提示位于弹窗上层",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "关闭后秘密 DOM 被清除",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "备用设备 offline 不误报管理在线",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "新建通道在弹窗中打开",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "新建通道不显示已撤销设备",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "访问通道页面不显示顶部说明",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "本地端口连续输入 18080 不倒序",
+      "pass": true,
+      "value": "18080"
+    },
+    {
+      "name": "通道创建 HTTP 错误不伪装成功且可重试",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "新建成功后页面层提示可见",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "通道 POST 使用协议及事务字段并规范化域名",
+      "pass": true,
+      "value": {
+        "fields": [
+          "custom_domain",
+          "device_id",
+          "expected_revision",
+          "local_ip",
+          "local_port",
+          "name",
+          "note",
+          "operation_id",
+          "type"
+        ],
+        "custom_domain": "new.example.com",
+        "local_port": 8096
+      }
+    },
+    {
+      "name": "创建后公网 URL 使用实例 vhost 端口且未验证",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "通道列表使用紧凑单行且操作完整",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "新建通道在弹窗中打开",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "添加和编辑表单使用左右分区",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "弹窗切换设备后刷新公网预览",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "IP 加显式端口实时预览",
+      "pass": true,
+      "value": "公网设置\n通道类型\nHTTP 网站 / Web 服务\n通用 TCP / SSH / RDP\n通道名称\n公网地址（域名或 IP，可选端口）\n\n显式端口使用该设备的 HTTP 监听。未填端口时使用分配的 vhost_http_port。\n\n入口预览\nhttp://203.0.113.10:37001\n远程归属与本地配置\n归属设备\n请选择设备\n测试 NAS · dev_test\n备用设备 · dev_alt\n本地 IP\n本地端口\n备注\n取消\n创建访问通道"
+    },
+    {
+      "name": "IP 加显式端口保留在正式 POST",
+      "pass": true,
+      "value": {
+        "device_id": "dev_alt",
+        "name": "IP 端口测试服务",
+        "type": "http",
+        "local_ip": "127.0.0.1",
+        "local_port": 8097,
+        "custom_domain": "203.0.113.10:37001",
+        "note": "",
+        "operation_id": "op_8fc76812-62ea-4527-b124-170b2e14b3a8",
+        "expected_revision": 3
+      }
+    },
+    {
+      "name": "IP 端口通道保留自定义公网端口",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "编辑表单回填通道配置",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "编辑成功后页面层提示可见",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "编辑通道通过 PUT 更新配置",
+      "pass": true,
+      "value": {
+        "method": "PUT",
+        "path": "/api/v1/tunnels/ch_created_3",
+        "body": {
+          "device_id": "dev_alt",
+          "name": "IP 端口测试服务",
+          "type": "http",
+          "local_ip": "127.0.0.1",
+          "local_port": 8098,
+          "custom_domain": "203.0.113.10:37002",
+          "note": "",
+          "operation_id": "op_7e0df521-1b6a-4ac1-80f9-6907d62d2b44",
+          "expected_revision": 4
+        }
+      }
+    },
+    {
+      "name": "删除通道通过 DELETE 移除配置",
+      "pass": true,
+      "value": {
+        "method": "DELETE",
+        "path": "/api/v1/tunnels/ch_created_3",
+        "body": {}
+      }
+    },
+    {
+      "name": "TCP 表单显示远端端口且不要求 HTTP 域名",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "TCP 自动分配由后端返回且不提交伪造端口",
+      "pass": true,
+      "value": {
+        "device_id": "dev_test",
+        "name": "TCP SSH 测试",
+        "type": "tcp",
+        "local_ip": "::1",
+        "local_port": 22,
+        "custom_domain": "",
+        "note": "",
+        "operation_id": "op_69636999-b626-4c64-8cb8-25e5517ad18b",
+        "expected_revision": 3
+      }
+    },
+    {
+      "name": "TCP 列表显示主机端口且不生成 HTTP 链接",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "TCP 停用携带幂等键和版本 CAS",
+      "pass": true,
+      "value": {
+        "method": "POST",
+        "path": "/api/v1/tunnels/ch_created_3/disable",
+        "body": {},
+        "operation_id": "op_c7f0e848-9747-4175-8af8-86b29db1ea30",
+        "expected_revision": "4"
+      }
+    },
+    {
+      "name": "TCP 可重新启用并保留原分配端口",
+      "pass": true
+    },
+    {
+      "name": "TCP 409 后保留输入且不新增通道",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "SSH 模板显示用户名提示并默认本地 22 端口",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "SSH 创建保存模板版本且展示后端命令",
+      "pass": true,
+      "value": {
+        "device_id": "dev_test",
+        "name": "SSH 模板测试",
+        "type": "tcp",
+        "local_ip": "127.0.0.1",
+        "local_port": 22,
+        "custom_domain": "",
+        "note": "",
+        "operation_id": "op_e6272e21-2e3e-4182-b655-16ff21bf2630",
+        "expected_revision": 3,
+        "template_id": "ssh",
+        "template_version": "1",
+        "username_hint": "root"
+      }
+    },
+    {
+      "name": "SSH 危险用户名在前端拒绝且未发送请求",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "SSH 危险用户名未进入 API 请求",
+      "pass": true
+    },
+    {
+      "name": "RDP 模板默认 3389 并提供显示模式",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "RDP 创建保存 TCP、3389、模板版本和全屏偏好",
+      "pass": true,
+      "value": {
+        "device_id": "dev_test",
+        "name": "RDP 模板测试",
+        "type": "tcp",
+        "local_ip": "127.0.0.1",
+        "local_port": 3389,
+        "custom_domain": "",
+        "note": "",
+        "operation_id": "op_74d10444-ae18-417a-b621-a60d209efc55",
+        "expected_revision": 3,
+        "template_id": "rdp",
+        "template_version": "1",
+        "username_hint": "HOME\\alice",
+        "display_mode": "fullscreen"
+      }
+    },
+    {
+      "name": "RDP 通道提供鉴权文件下载入口",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "RDP 下载通过同源 Bearer API 获取文件",
+      "pass": true
+    },
+    {
+      "name": "应用中心展示四类资源及健康边界",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "应用搜索只保留匹配 SSH 卡片",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "应用收藏通过 PATCH 持久化请求",
+      "pass": true
+    },
+    {
+      "name": "应用中心 SSH 启动复制后端命令",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "应用设备筛选提供明确空态",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "通用 TCP 应用启动复制主机端口",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "HTTP 应用启动使用浏览器入口",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "应用 RDP 启动使用短时票据头且 URL 无票据",
+      "pass": true
+    },
+    {
+      "name": "设备状态监测在设备管理弹窗展示",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "撤销需要勾选二次确认",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "撤销成功由后端响应和刷新状态支持",
+      "pass": true,
+      "value": {
+        "method": "POST",
+        "path": "/api/v1/devices/dev_test/revoke",
+        "refreshedStatus": "revoked"
+      }
+    },
+    {
+      "name": "撤销不宣称仅凭 token 完成数据面验证",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "通道状态监测在弹窗打开且不进入独立诊断页",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "诊断展示五段来源与 unverified",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "诊断 POST 提交 channel_id 对应的 tunnel_id",
+      "pass": true,
+      "value": {
+        "tunnel_id": "ch_test"
+      }
+    },
+    {
+      "name": "弹窗轮询同一任务直至前四段返回",
+      "pass": true,
+      "value": {
+        "polled": true,
+        "stages": 2
+      }
+    },
+    {
+      "name": "设置页只显示操作按钮",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "manager 默认使用深色石墨主题",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "manager 浅色主题切换生效且只保存主题偏好",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "深色设置主题按钮文字不竖排",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 dashboard 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 apps 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 tunnels 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 devices 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 settings 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 dashboard 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 apps 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 tunnels 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 devices 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 settings 无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "手机导航键盘打开且焦点进入关闭按钮",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "Escape 关闭抽屉、恢复焦点并设置 inert",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "未绑定页只有接入材料与一键导入按钮",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "connector pair 结构化错误可读",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "connector 秘密未保存 localStorage",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "connector 非回环 HTTP 管理地址不再被拒绝",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "一键导入材料不完整时提示错误",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "三行材料一键导入并绑定",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "JSON 材料一键导入并绑定",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "连接端只显示管理地址、公网映射与状态",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "连接端运行状态使用中文",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "连接端本地 API 经网关前缀调用",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "连接端只读通道无通道编辑但允许管理中心编辑删除",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "rebind 错误留在对话框且可读",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "rebind 后重新 GET status 且秘密 DOM 清除",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "帮助弹窗只保留部署命令与连接端说明",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "帮助复制按钮包含完整 Gitee 安装命令",
+      "pass": true,
+      "value": "curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash"
+    },
+    {
+      "name": "连接端复制提示位于当前弹窗上层",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "connector 主题切换生效",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "768 connector 绑定状态无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 connector 绑定状态无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 管理按钮等宽且保留间距",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 管理按钮同高纯文字且水平垂直居中",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "390 状态区保持紧凑三列",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "本地解绑调用真实 API 并回到配对页",
+      "pass": true,
+      "value": [
+        {
+          "method": "POST",
+          "path": "/app/yunqiao-connector/api/unbind",
+          "body": {}
+        }
+      ]
+    },
+    {
+      "name": "390 connector 未绑定表单无横向溢出",
+      "pass": true,
+      "value": true
+    },
+    {
+      "name": "两套页面没有未捕获 JavaScript 异常",
+      "pass": true,
+      "value": []
+    }
+  ],
+  "screenshots": "/tmp/yunqiao-browser-ui-s0g4Up"
+}
