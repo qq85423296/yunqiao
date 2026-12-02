@@ -37,7 +37,7 @@ func testEnvelope(deviceID string, revision uint64, channels []Channel) syncmode
 		tunnels = append(tunnels, syncmodel.Tunnel{
 			ChannelID: channel.ChannelID, Name: channel.Name, Type: channel.Type,
 			LocalIP: channel.LocalIP, LocalPort: channel.LocalPort,
-			CustomDomain: channel.CustomDomain, Enabled: channel.Enabled,
+			CustomDomain: channel.CustomDomain, RemotePort: channel.RemotePort, Enabled: channel.Enabled,
 		})
 	}
 	envelope := syncmodel.ConfigEnvelope{

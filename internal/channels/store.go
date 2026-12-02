@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,6 +27,20 @@ var (
 	ErrChannelExists = errors.New("channels: channel ID already exists")
 	// ErrDomainConflict identifies an enabled custom domain already in use.
 	ErrDomainConflict = errors.New("channels: enabled custom domain already exists")
+	// ErrUnsupportedChannelType identifies a protocol outside this schema.
+	ErrUnsupportedChannelType = fmt.Errorf("%w: unsupported channel type", ErrInvalidInput)
+	// ErrPortConflict identifies an instance port already leased by another channel.
+	ErrPortConflict = errors.New("channels: remote port is already leased")
+	// ErrPortOutOfRange identifies a requested port outside the device allocation.
+	ErrPortOutOfRange = fmt.Errorf("%w: remote port is outside the device pool", ErrInvalidInput)
+	// ErrPortPoolExhausted identifies an allocation with no free port.
+	ErrPortPoolExhausted = errors.New("channels: remote port pool is exhausted")
+	// ErrPortRangeRequired identifies a TCP mutation without relay pool metadata.
+	ErrPortRangeRequired = fmt.Errorf("%w: TCP relay port range is required", ErrInvalidInput)
+	// ErrPortLeaseState identifies an unsafe lease state transition or release.
+	ErrPortLeaseState = errors.New("channels: invalid port lease state")
+	// ErrOperationConflict identifies reuse of an operation ID with another payload.
+	ErrOperationConflict = errors.New("channels: operation ID already exists with different content")
 	// ErrRevisionConflict identifies a gap, reuse or other invalid revision.
 	ErrRevisionConflict = errors.New("channels: revision is not the next device revision")
 	// ErrTaskLeased identifies a live lease owned by another agent boot.
@@ -107,8 +122,17 @@ func (s *Store) initialize() error {
 		}
 	}
 	var journalMode string
-	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&journalMode); err != nil {
-		return fmt.Errorf("enable channels SQLite WAL: %w", err)
+	journalDeadline := time.Now().Add(time.Duration(busyTimeoutMilliseconds) * time.Millisecond)
+	for {
+		err = conn.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&journalMode)
+		if err == nil {
+			break
+		}
+		message := strings.ToLower(err.Error())
+		if (!strings.Contains(message, "locked") && !strings.Contains(message, "busy")) || time.Now().After(journalDeadline) {
+			return fmt.Errorf("enable channels SQLite WAL: %w", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if journalMode != "wal" {
 		return fmt.Errorf("channels SQLite journal mode = %q, want wal", journalMode)
@@ -122,6 +146,9 @@ func (s *Store) initialize() error {
 	}
 	if foreignKeys != 1 || busyTimeout != busyTimeoutMilliseconds {
 		return fmt.Errorf("channels SQLite PRAGMA verification failed: foreign_keys=%d busy_timeout=%d", foreignKeys, busyTimeout)
+	}
+	if err := migrateChannelSchema(conn); err != nil {
+		return fmt.Errorf("migrate channels SQLite schema: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("initialize channels SQLite schema: %w", err)
@@ -197,18 +224,50 @@ CREATE TABLE IF NOT EXISTS channels (
 	channel_id TEXT PRIMARY KEY,
 	device_id TEXT NOT NULL,
 	name TEXT NOT NULL,
-	type TEXT NOT NULL CHECK (type = 'http'),
+	type TEXT NOT NULL CHECK (type IN ('http', 'tcp')),
 	local_ip TEXT NOT NULL,
 	local_port INTEGER NOT NULL CHECK (local_port BETWEEN 1 AND 65535),
-	custom_domain TEXT NOT NULL,
+	custom_domain TEXT NOT NULL DEFAULT '',
+	remote_port INTEGER CHECK (remote_port BETWEEN 1 AND 65535),
+	template_id TEXT NOT NULL DEFAULT '',
+	app_id TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
 	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
+	updated_at INTEGER NOT NULL,
+	CHECK (
+		(type = 'http' AND custom_domain <> '' AND remote_port IS NULL) OR
+		(type = 'tcp' AND custom_domain = '' AND remote_port IS NOT NULL)
+	)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS channels_enabled_custom_domain
-	ON channels(custom_domain) WHERE enabled = 1;
+	ON channels(custom_domain) WHERE enabled = 1 AND type = 'http';
 CREATE INDEX IF NOT EXISTS channels_device_order
 	ON channels(device_id, created_at, channel_id);
+
+CREATE TABLE IF NOT EXISTS port_leases (
+	instance_id TEXT NOT NULL,
+	port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+	channel_id TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('reserved', 'applying', 'active', 'failed', 'releasing')),
+	operation_id TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (instance_id, port)
+);
+CREATE INDEX IF NOT EXISTS port_leases_channel
+	ON port_leases(channel_id, port);
+CREATE INDEX IF NOT EXISTS port_leases_state
+	ON port_leases(instance_id, state, port);
+
+CREATE TABLE IF NOT EXISTS channel_operations (
+	operation_id TEXT PRIMARY KEY,
+	request_hash TEXT NOT NULL,
+	change_json BLOB NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS channel_operations_expiry
+	ON channel_operations(created_at);
 
 CREATE TABLE IF NOT EXISTS config_revisions (
 	device_id TEXT NOT NULL,

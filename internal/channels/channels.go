@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"yunqiao/internal/endpoint"
+	"yunqiao/internal/syncmodel"
 )
 
 // Channel is manager-owned desired state. It intentionally contains no
@@ -24,6 +25,10 @@ type Channel struct {
 	LocalIP      string    `json:"local_ip"`
 	LocalPort    int       `json:"local_port"`
 	CustomDomain string    `json:"custom_domain"`
+	RemotePort   *int      `json:"remote_port,omitempty"`
+	TemplateID   string    `json:"template_id,omitempty"`
+	AppID        string    `json:"app_id,omitempty"`
+	Note         string    `json:"note,omitempty"`
 	Enabled      bool      `json:"enabled"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -35,148 +40,39 @@ type Channel struct {
 // revision; publish the latest snapshot before another mutation when every
 // change needs its own revision. Mutations never claim agent observation.
 type Change struct {
-	Channels []Channel `json:"channels"`
-	Revision uint64    `json:"revision"`
+	Channels    []Channel                 `json:"channels"`
+	Revision    uint64                    `json:"revision"`
+	Envelope    *syncmodel.ConfigEnvelope `json:"-"`
+	OperationID string                    `json:"operation_id,omitempty"`
 }
 
-// Create stores a new desired channel and returns the device's current list.
+// Create stores a new desired HTTP channel. TCP callers use Apply with a relay
+// allocation so the port lease and channel share one transaction.
 func (s *Store) Create(channel Channel) (Change, error) {
-	normalized, err := normalizeChannel(channel)
-	if err != nil {
-		return Change{}, err
-	}
-	var change Change
-	err = s.transaction(func(conn *sql.Conn) error {
-		now := s.now().UTC()
-		normalized.CreatedAt = now
-		normalized.UpdatedAt = now
-		if err := s.checkDomain(conn, normalized, ""); err != nil {
-			return err
-		}
-		_, err := conn.ExecContext(context.Background(), `
-			INSERT INTO channels (
-				channel_id, device_id, name, type, local_ip, local_port,
-				custom_domain, enabled, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			normalized.ChannelID, normalized.DeviceID, normalized.Name,
-			normalized.Type, normalized.LocalIP, normalized.LocalPort,
-			normalized.CustomDomain, boolInt(normalized.Enabled),
-			timeNanos(normalized.CreatedAt), timeNanos(normalized.UpdatedAt),
-		)
-		if err != nil {
-			return classifyChannelError(err)
-		}
-		return buildChange(conn, normalized.DeviceID, &change)
-	})
-	return change, err
+	return s.Apply(Command{Action: MutationCreate, Channel: channel})
 }
 
 // Update replaces the mutable desired fields. DeviceID and CreatedAt are
 // immutable so one update cannot silently move configuration across devices.
 func (s *Store) Update(channel Channel) (Change, error) {
-	normalized, err := normalizeChannel(channel)
-	if err != nil {
-		return Change{}, err
-	}
-	var change Change
-	err = s.transaction(func(conn *sql.Conn) error {
-		existing, err := getChannel(conn, normalized.ChannelID)
-		if err != nil {
-			return err
-		}
-		if existing.DeviceID != normalized.DeviceID {
-			return fmt.Errorf("%w: channel device is immutable", ErrInvalidInput)
-		}
-		if err := s.checkDomain(conn, normalized, normalized.ChannelID); err != nil {
-			return err
-		}
-		normalized.CreatedAt = existing.CreatedAt
-		normalized.UpdatedAt = s.now().UTC()
-		result, err := conn.ExecContext(context.Background(), `
-			UPDATE channels SET name = ?, type = ?, local_ip = ?, local_port = ?,
-				custom_domain = ?, enabled = ?, updated_at = ?
-			WHERE channel_id = ? AND device_id = ?`,
-			normalized.Name, normalized.Type, normalized.LocalIP,
-			normalized.LocalPort, normalized.CustomDomain,
-			boolInt(normalized.Enabled), timeNanos(normalized.UpdatedAt),
-			normalized.ChannelID, normalized.DeviceID,
-		)
-		if err != nil {
-			return classifyChannelError(err)
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return err
-		} else if affected != 1 {
-			return ErrNotFound
-		}
-		return buildChange(conn, normalized.DeviceID, &change)
-	})
-	return change, err
+	return s.Apply(Command{Action: MutationUpdate, Channel: channel})
 }
 
 // Enable activates a channel and enforces the enabled-domain uniqueness rule.
 func (s *Store) Enable(channelID string) (Change, error) {
-	return s.setEnabled(channelID, true)
+	return s.Apply(Command{Action: MutationEnable, Channel: Channel{ChannelID: channelID}})
 }
 
 // Disable deactivates a channel without asserting that an agent applied it.
 func (s *Store) Disable(channelID string) (Change, error) {
-	return s.setEnabled(channelID, false)
-}
-
-func (s *Store) setEnabled(channelID string, enabled bool) (Change, error) {
-	channelID = strings.TrimSpace(channelID)
-	if channelID == "" {
-		return Change{}, fmt.Errorf("%w: channel ID is required", ErrInvalidInput)
-	}
-	var change Change
-	err := s.transaction(func(conn *sql.Conn) error {
-		existing, err := getChannel(conn, channelID)
-		if err != nil {
-			return err
-		}
-		candidate := existing
-		candidate.Enabled = enabled
-		if err := s.checkDomain(conn, candidate, channelID); err != nil {
-			return err
-		}
-		if _, err := conn.ExecContext(context.Background(), `
-			UPDATE channels SET enabled = ?, updated_at = ? WHERE channel_id = ?`,
-			boolInt(enabled), timeNanos(s.now().UTC()), channelID,
-		); err != nil {
-			return classifyChannelError(err)
-		}
-		return buildChange(conn, existing.DeviceID, &change)
-	})
-	return change, err
+	return s.Apply(Command{Action: MutationDisable, Channel: Channel{ChannelID: channelID}})
 }
 
 // Delete removes desired state. Historical configurations, apply reports and
-// diagnostic evidence are intentionally retained.
+// diagnostic evidence are intentionally retained. TCP leases enter releasing
+// and remain until the manager verifies that their old listener is gone.
 func (s *Store) Delete(channelID string) (Change, error) {
-	channelID = strings.TrimSpace(channelID)
-	if channelID == "" {
-		return Change{}, fmt.Errorf("%w: channel ID is required", ErrInvalidInput)
-	}
-	var change Change
-	err := s.transaction(func(conn *sql.Conn) error {
-		existing, err := getChannel(conn, channelID)
-		if err != nil {
-			return err
-		}
-		result, err := conn.ExecContext(context.Background(),
-			"DELETE FROM channels WHERE channel_id = ?", channelID)
-		if err != nil {
-			return err
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return err
-		} else if affected != 1 {
-			return ErrNotFound
-		}
-		return buildChange(conn, existing.DeviceID, &change)
-	})
-	return change, err
+	return s.Apply(Command{Action: MutationDelete, Channel: Channel{ChannelID: channelID}})
 }
 
 // List returns channels ordered by creation time and ID. An empty deviceID
@@ -198,15 +94,25 @@ func normalizeChannel(channel Channel) (Channel, error) {
 	channel.DeviceID = strings.TrimSpace(channel.DeviceID)
 	channel.Name = strings.TrimSpace(channel.Name)
 	channel.Type = strings.ToLower(strings.TrimSpace(channel.Type))
+	if channel.Type == "" {
+		channel.Type = "http"
+	}
 	channel.LocalIP = strings.TrimSpace(channel.LocalIP)
+	channel.TemplateID = strings.TrimSpace(channel.TemplateID)
+	channel.AppID = strings.TrimSpace(channel.AppID)
+	channel.Note = strings.TrimSpace(channel.Note)
 	if channel.ChannelID == "" || channel.DeviceID == "" || channel.Name == "" {
 		return Channel{}, fmt.Errorf("%w: channel ID, device ID and name are required", ErrInvalidInput)
 	}
-	if !validText(channel.ChannelID) || !validText(channel.DeviceID) || !validText(channel.Name) {
+	if utf8.RuneCountInString(channel.Name) > 64 {
+		return Channel{}, fmt.Errorf("%w: channel name must contain 1 to 64 characters", ErrInvalidInput)
+	}
+	if !validText(channel.ChannelID) || !validText(channel.DeviceID) || !validText(channel.Name) ||
+		!validText(channel.TemplateID) || !validText(channel.AppID) || !validText(channel.Note) {
 		return Channel{}, fmt.Errorf("%w: channel text contains invalid characters", ErrInvalidInput)
 	}
-	if channel.Type != "http" {
-		return Channel{}, fmt.Errorf("%w: only HTTP channels are supported", ErrInvalidInput)
+	if channel.Type != "http" && channel.Type != "tcp" {
+		return Channel{}, fmt.Errorf("%w: %s", ErrUnsupportedChannelType, channel.Type)
 	}
 	parsedIP := net.ParseIP(channel.LocalIP)
 	if parsedIP == nil {
@@ -216,11 +122,25 @@ func normalizeChannel(channel Channel) (Channel, error) {
 	if channel.LocalPort < 1 || channel.LocalPort > 65535 {
 		return Channel{}, fmt.Errorf("%w: local port must be between 1 and 65535", ErrInvalidInput)
 	}
-	domain, err := normalizeDomain(channel.CustomDomain)
-	if err != nil {
-		return Channel{}, err
+	switch channel.Type {
+	case "http":
+		if channel.RemotePort != nil {
+			return Channel{}, fmt.Errorf("%w: HTTP channels must not carry a remote port", ErrInvalidInput)
+		}
+		domain, err := normalizeDomain(channel.CustomDomain)
+		if err != nil {
+			return Channel{}, err
+		}
+		channel.CustomDomain = domain
+	case "tcp":
+		if strings.TrimSpace(channel.CustomDomain) != "" {
+			return Channel{}, fmt.Errorf("%w: TCP channels must not carry a custom domain", ErrInvalidInput)
+		}
+		channel.CustomDomain = ""
+		if channel.RemotePort != nil && (*channel.RemotePort < 1 || *channel.RemotePort > 65535) {
+			return Channel{}, fmt.Errorf("%w: remote port must be between 1 and 65535", ErrInvalidInput)
+		}
 	}
-	channel.CustomDomain = domain
 	channel.CreatedAt = channel.CreatedAt.UTC()
 	channel.UpdatedAt = channel.UpdatedAt.UTC()
 	return channel, nil
@@ -247,7 +167,7 @@ func normalizeDomain(value string) (string, error) {
 }
 
 func (s *Store) checkDomain(conn *sql.Conn, channel Channel, excludeChannelID string) error {
-	if !channel.Enabled {
+	if !channel.Enabled || channel.Type != "http" {
 		return nil
 	}
 	query := "SELECT channel_id FROM channels WHERE enabled = 1 AND custom_domain = ?"
@@ -281,7 +201,7 @@ func classifyChannelError(err error) error {
 }
 
 const channelColumns = `channel_id, device_id, name, type, local_ip, local_port,
-	custom_domain, enabled, created_at, updated_at`
+	custom_domain, remote_port, template_id, app_id, note, enabled, created_at, updated_at`
 
 func getChannel(conn *sql.Conn, channelID string) (Channel, error) {
 	row := conn.QueryRowContext(context.Background(),
@@ -324,11 +244,17 @@ type scanner interface {
 func scanChannel(row scanner) (Channel, error) {
 	var channel Channel
 	var enabled, createdAt, updatedAt int64
+	var remotePort sql.NullInt64
 	err := row.Scan(&channel.ChannelID, &channel.DeviceID, &channel.Name,
 		&channel.Type, &channel.LocalIP, &channel.LocalPort,
-		&channel.CustomDomain, &enabled, &createdAt, &updatedAt)
+		&channel.CustomDomain, &remotePort, &channel.TemplateID, &channel.AppID,
+		&channel.Note, &enabled, &createdAt, &updatedAt)
 	if err != nil {
 		return Channel{}, err
+	}
+	if remotePort.Valid {
+		port := int(remotePort.Int64)
+		channel.RemotePort = &port
 	}
 	channel.Enabled = enabled != 0
 	channel.CreatedAt = fromNanos(createdAt)
