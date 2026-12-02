@@ -72,12 +72,29 @@ func migrateChannelSchema(conn *sql.Conn) (returnErr error) {
 	)`); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO channels_new (
+	selectColumn := func(name, fallback string) string {
+		if columns[name] {
+			return name
+		}
+		return fallback
+	}
+	selected := []string{
+		"channel_id", "device_id", "name", "type", "local_ip", "local_port", "custom_domain",
+		selectColumn("remote_port", "NULL"),
+		selectColumn("template_id", "''"),
+		selectColumn("template_version", "''"),
+		selectColumn("username_hint", "''"),
+		selectColumn("display_mode", "''"),
+		selectColumn("app_id", "''"),
+		selectColumn("note", "''"),
+		"enabled", "created_at", "updated_at",
+	}
+	copySQL := fmt.Sprintf(`INSERT INTO channels_new (
 		channel_id, device_id, name, type, local_ip, local_port,
 		custom_domain, remote_port, template_id, template_version, username_hint, display_mode, app_id, note, enabled, created_at, updated_at
 	)
-	SELECT channel_id, device_id, name, type, local_ip, local_port,
-		custom_domain, NULL, '', '', '', '', '', '', enabled, created_at, updated_at FROM channels`); err != nil {
+	SELECT %s FROM channels`, strings.Join(selected, ", "))
+	if _, err := conn.ExecContext(ctx, copySQL); err != nil {
 		return fmt.Errorf("copy legacy channels: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, "DROP TABLE channels"); err != nil {

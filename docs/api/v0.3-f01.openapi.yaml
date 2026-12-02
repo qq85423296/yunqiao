@@ -68,6 +68,126 @@ paths:
         "201": { $ref: "#/components/responses/Mutation" }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /apps:
+    get:
+      summary: 搜索、筛选、排序并分页列出应用
+      parameters:
+        - { name: query, in: query, schema: { type: string } }
+        - { name: device_id, in: query, schema: { type: string } }
+        - { name: favorite, in: query, schema: { type: boolean } }
+        - { name: sort, in: query, schema: { type: string, enum: [favorite, recent], default: favorite } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: 应用与关联通道观察状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apps: { type: array, items: { $ref: "#/components/schemas/App" } }
+                  next_cursor: { type: string }
+                  total: { type: integer }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      summary: 在同一事务中创建应用和通道
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TunnelWrite" }
+      responses:
+        "201":
+          description: 创建结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app: { $ref: "#/components/schemas/App" }
+                  channel: { $ref: "#/components/schemas/Channel" }
+                  revision: { type: integer, format: uint64 }
+                  operation_id: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /apps/{app_id}:
+    parameters:
+      - $ref: "#/components/parameters/AppID"
+    get:
+      summary: 应用详情
+      responses:
+        "200":
+          description: 应用详情
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app: { $ref: "#/components/schemas/App" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: 修改名称、收藏或排序偏好
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 64 }
+                favorite: { type: boolean }
+                sort_order: { type: integer, minimum: -1000000, maximum: 1000000 }
+                operation_id: { type: string }
+                expected_revision: { type: integer, format: uint64 }
+      responses:
+        "200":
+          description: 更新后的应用
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app: { $ref: "#/components/schemas/App" }
+                  revision: { type: integer, format: uint64 }
+                  operation_id: { type: string }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: 默认同时删除应用及关联通道
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: 关联删除结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  channel_id: { type: string }
+                  revision: { type: integer, format: uint64 }
+                  operation_id: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+  /apps/{app_id}/launch:
+    post:
+      summary: 返回短时有效的当前应用启动动作，不新增配置
+      parameters:
+        - $ref: "#/components/parameters/AppID"
+      responses:
+        "200":
+          description: 启动动作；RDP 票据通过 X-Yunqiao-Launch 请求头使用
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LaunchAction" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /apps/{app_id}/launch-file:
     get:
       summary: 下载当前 RDP 应用的 UTF-16LE 连接文件
@@ -185,6 +305,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    AppID:
+      name: app_id
+      in: path
+      required: true
+      schema: { type: string }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -267,6 +392,37 @@ components:
             state: { type: string, enum: [allocating, pending, applying, active, conflict, failed, disabled] }
             external_verified: { type: boolean }
             verified_at: { type: string, format: date-time }
+    App:
+      type: object
+      required: [id, device_id, channel_id, name, launch_kind, favorite, sort_order]
+      properties:
+        id: { type: string }
+        device_id: { type: string }
+        channel_id: { type: string }
+        name: { type: string }
+        template_id: { type: string }
+        template_version: { type: string }
+        launch_kind: { type: string, enum: [browser, endpoint, command, file] }
+        favorite: { type: boolean }
+        sort_order: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        channel: { $ref: "#/components/schemas/Channel" }
+    LaunchAction:
+      type: object
+      required: [kind, expires_at]
+      properties:
+        app_id: { type: string }
+        channel_id: { type: string }
+        kind: { type: string, enum: [browser, endpoint, command, file] }
+        endpoint: { type: string, description: 仅浏览器 HTTP/HTTPS 或 TCP 主机端口 }
+        command: { type: string }
+        file_url: { type: string }
+        launch_token: { type: string, description: 短时秘密仅用于 X-Yunqiao-Launch 请求头，不进入 URL }
+        expires_at: { type: string, format: date-time }
+        state: { type: string }
+        revision: { type: integer, format: uint64 }
+        external_verified: { type: boolean }
     ExternalProbe:
       type: object
       properties:

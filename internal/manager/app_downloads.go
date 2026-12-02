@@ -13,7 +13,13 @@ import (
 // handleAppLaunchFile serves only a currently authorized RDP channel. Downloads
 // are read-only and never contain target passwords or private keys.
 func (s *Service) handleAppLaunchFile(w http.ResponseWriter, r *http.Request, adminHash [32]byte) {
-	if !authorizeManagerAdmin(w, r, adminHash) {
+	if launchToken := r.Header.Get("X-Yunqiao-Launch"); launchToken != "" {
+		appID := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/apps/"), "/"), "/")[0]
+		if !s.validLaunchGrant(appID, launchToken) {
+			writeManagerJSON(w, http.StatusUnauthorized, errorBody("launch_grant_invalid", "下载票据已过期或与当前应用不匹配"))
+			return
+		}
+	} else if !authorizeManagerAdmin(w, r, adminHash) {
 		return
 	}
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/apps/"), "/"), "/")

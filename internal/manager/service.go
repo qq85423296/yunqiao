@@ -95,6 +95,9 @@ type Service struct {
 	externalClient          *http.Client
 	monitorWG               sync.WaitGroup
 
+	launchMu     sync.Mutex
+	launchGrants map[string]launchGrant
+
 	syncMu sync.Mutex
 	syncCh chan struct{}
 
@@ -243,7 +246,8 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 		publicListeners: make(map[string]map[int]*publicListener), publicPrimary: make(map[string]int),
 		reconcileInterval: interval, monitorInterval: monitorInterval, disableReconcile: dependencies.DisableReconcile,
 		externalProbes: make(map[string]ExternalProbe), externalProbeGeneration: make(map[string]uint64), externalClient: newExternalProbeClient(),
-		skipInitial: dependencies.SkipInitialRestore,
+		launchGrants: make(map[string]launchGrant),
+		skipInitial:  dependencies.SkipInitialRestore,
 	}
 	config.PluginAddr = pluginAddr
 	service.config = config
@@ -605,6 +609,9 @@ func (s *Service) Close(ctx context.Context) error {
 		s.cancel()
 		<-s.done
 		s.monitorWG.Wait()
+		s.launchMu.Lock()
+		clear(s.launchGrants)
+		s.launchMu.Unlock()
 		if s.externalClient != nil {
 			s.externalClient.CloseIdleConnections()
 		}

@@ -13,7 +13,7 @@
   const workspace = document.querySelector("#workspace");
   const mobileMenu = document.querySelector("#mobile-menu");
   const mobileMedia = window.matchMedia("(max-width: 800px)");
-  const routeNames = { dashboard: "概览", devices: "设备管理", tunnels: "访问通道", settings: "设置" };
+  const routeNames = { dashboard: "概览", devices: "设备管理", apps: "应用中心", tunnels: "访问通道", settings: "设置" };
   const allowedRoutes = Object.keys(routeNames);
 
   const state = {
@@ -26,14 +26,18 @@
     setupRequired: null,
     route: allowedRoutes.includes(location.hash.slice(1)) ? location.hash.slice(1) : "dashboard",
     devices: [],
+    apps: [],
     tunnels: [],
     audit: [],
     resources: {
       devices: { loaded: false, loading: false, error: null },
+      apps: { loaded: false, loading: false, error: null },
       tunnels: { loaded: false, loading: false, error: null },
       audit: { loaded: false, loading: false, error: null },
     },
     tunnelQuery: "",
+    appQuery: "",
+    appDevice: "",
     showTunnelForm: false,
     editingTunnelId: null,
     tunnelSubmitting: false,
@@ -363,7 +367,7 @@
         window.setInterval(() => { if (state.token && state.route === "dashboard") loadMonitor(); }, 10000);
       }
       loadMonitor();
-      await Promise.all([loadHealth(), loadResource("tunnels"), loadResource("audit")]);
+      await Promise.all([loadHealth(), loadResource("tunnels"), loadResource("apps"), loadResource("audit")]);
     } catch (error) {
       clearToken();
       showLogin(error);
@@ -374,8 +378,8 @@
   }
 
   async function loadResource(name) {
-    const paths = { devices: "/api/v1/devices", tunnels: "/api/v1/tunnels", audit: "/api/v1/audit" };
-    const keys = { devices: ["devices", "items"], tunnels: ["tunnels", "items"], audit: ["audit", "events", "items"] };
+    const paths = { devices: "/api/v1/devices", tunnels: "/api/v1/tunnels", apps: "/api/v1/apps", audit: "/api/v1/audit" };
+    const keys = { devices: ["devices", "items"], tunnels: ["tunnels", "items"], apps: ["apps", "items"], audit: ["audit", "events", "items"] };
     const resource = state.resources[name];
     if (!resource || resource.loading || !state.token) return;
     resource.loading = true;
@@ -417,7 +421,7 @@
   function refreshAll() {
     if (!state.token) return;
     loadHealth();
-    Promise.all(["devices", "tunnels", "audit"].map(loadResource));
+    Promise.all(["devices", "tunnels", "apps", "audit"].map(loadResource));
   }
 
   function pageHeading(title, description, actions = "") {
@@ -841,6 +845,31 @@
       ${state.tunnelFormError ? `<div class="form-message" id="tunnel-form-error" role="alert">${formError(state.tunnelFormError)}</div>` : ""}</div><div class="dialog-footer"><button class="button" type="button" data-action="cancel-tunnel">取消</button><button class="button button-primary ${state.tunnelSubmitting ? "button-loading" : ""}" id="create-tunnel-submit" type="submit" ${state.tunnelSubmitting || !state.devices.length ? "disabled" : ""}>${icon(state.tunnelSubmitting ? "refresh" : "plus")}${state.tunnelSubmitting ? "正在保存" : (editing ? "保存修改" : "创建访问通道")}</button></div></form>`;
   }
 
+  function renderApps() {
+    const resource = state.resources.apps;
+    const query = state.appQuery.trim().toLowerCase();
+    const apps = state.apps.filter((app) => {
+      const channel = app.channel || {};
+      const device = deviceFor(channel);
+      const matchesDevice = !state.appDevice || get(channel, "device_id") === state.appDevice;
+      return matchesDevice && (!query || `${get(app, "name")} ${get(app, "template_id")} ${get(app, "launch_kind")} ${get(device, "name")}`.toLowerCase().includes(query));
+    });
+    let content;
+    if (resource.loading) content = loadingBlock("正在读取应用中心");
+    else if (resource.error) content = errorBanner(resource.error, "refresh-apps");
+    else if (!apps.length) content = emptyState("route", state.apps.length ? "没有匹配的应用" : "暂无应用", state.apps.length ? "请调整搜索或设备筛选。" : "从 Web、TCP、SSH 或 RDP 模板创建第一个应用。", `<button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建应用</button>`);
+    else content = `<div class="mobile-data-list app-library">${apps.map((app) => {
+      const channel = app.channel || {};
+      const device = deviceFor(channel);
+      const kind = String(get(app, "launch_kind") || "endpoint");
+      const launchLabel = ({ browser: "浏览器打开", endpoint: "复制地址", command: "复制 SSH 命令", file: "下载 RDP 文件" })[kind] || "查看入口";
+      const favorite = boolValue(get(app, "favorite"));
+      const verifiedAt = get(channel, "verified_at", "verifiedAt");
+      return `<article class="data-card app-card" data-app-id="${escapeHtml(app.id)}"><div class="data-card-top"><div class="cell-primary"><span class="service-icon">${icon("route")}</span><div><strong>${escapeHtml(valueOrMissing(get(app, "name")))}</strong><small>${escapeHtml(String(get(app, "template_id") || "tcp").toUpperCase())} · ${escapeHtml(valueOrMissing(get(device, "name")))}</small></div></div><button class="icon-button" data-action="favorite-app" data-id="${escapeHtml(app.id)}" aria-label="${favorite ? "取消收藏" : "收藏"}">${favorite ? "★" : "☆"}</button></div><div class="data-card-meta"><div><span>访问方式</span><strong>${escapeHtml(launchLabel)}</strong></div><div><span>配置版本</span><strong>要求 ${escapeHtml(valueOrMissing(get(channel, "desired_revision")))} / 实际 ${escapeHtml(valueOrMissing(get(channel, "observed_revision")))}</strong></div><div><span>最近验证</span><strong>${escapeHtml(verifiedAt ? formatDate(verifiedAt) : "未外部验证")}</strong></div></div><div class="data-card-actions"><button class="button button-primary button-small" data-action="launch-app" data-id="${escapeHtml(app.id)}">${icon("external")}${escapeHtml(launchLabel)}</button><button class="button button-small" data-action="edit-app" data-id="${escapeHtml(app.id)}">编辑</button><button class="button button-small" data-action="go-diagnostics" data-id="${escapeHtml(tunnelId(channel))}">${icon("pulse")}诊断</button></div><p class="field-help">启动只执行当前授权的入口动作，不把缺少外部证据描述为可用。</p></article>`;
+    }).join("")}</div>`;
+    return `<section>${pageHeading("应用中心", "统一查找、收藏和启动远程资源", `<button class="button" data-action="refresh-apps">${icon("refresh")}刷新</button><button class="button button-primary" data-action="new-tunnel">${icon("plus")}新建应用</button>`)}<div class="filter-bar"><div class="search-field">${icon("search")}<input id="app-search" type="search" placeholder="搜索名称、类型或设备" value="${escapeHtml(state.appQuery)}" aria-label="搜索应用"></div><select id="app-device-filter" aria-label="按设备筛选"><option value="">全部设备</option>${state.devices.map((device) => `<option value="${escapeHtml(deviceId(device))}" ${state.appDevice === deviceId(device) ? "selected" : ""}>${escapeHtml(valueOrMissing(get(device, "name")))}</option>`).join("")}</select></div>${content}</section>`;
+  }
+
   function renderTunnels() {
     const query = state.tunnelQuery.trim().toLowerCase();
     const tunnels = state.tunnels.filter((tunnel) => !query || `${get(tunnel, "name") || ""} ${get(tunnel, "custom_domain", "customDomain") || ""} ${get(tunnel, "local_ip", "localIP") || ""} ${get(tunnel, "local_port", "localPort") || ""}`.toLowerCase().includes(query));
@@ -974,7 +1003,7 @@
     count.textContent = String(state.tunnels.length);
     document.querySelector("#current-route-name").textContent = routeNames[state.route];
     document.title = `${routeNames[state.route]} · 云桥管理中心`;
-    const views = { dashboard: renderDashboard, tunnels: renderTunnels, devices: renderDevices, settings: renderSettings };
+    const views = { dashboard: renderDashboard, apps: renderApps, tunnels: renderTunnels, devices: renderDevices, settings: renderSettings };
     main.innerHTML = views[state.route]();
     renderHealth();
   }
@@ -1080,7 +1109,7 @@
       history.replaceState(null, "", "#tunnels");
       render();
       showToast(editing ? "访问通道已更新" : "访问通道已创建", "配置成功与公网可达是两件事。" );
-      await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
+      await Promise.all([loadResource("tunnels"), loadResource("apps"), loadResource("audit"), loadResource("devices")]);
       render();
       document.querySelector("#tunnel-search")?.focus();
     } catch (error) {
@@ -1100,6 +1129,46 @@
     }
   }
 
+  async function toggleAppFavorite(id) {
+    const app = state.apps.find((item) => get(item, "id") === id);
+    if (!app) return;
+    const operation = newOperationID();
+    try {
+      const response = await apiRequest(`/api/v1/apps/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": operation },
+        body: { favorite: !boolValue(app.favorite), operation_id: operation, expected_revision: Number(get(app.channel, "desired_revision") || 0) },
+      });
+      if (response?.app) state.apps = state.apps.map((item) => get(item, "id") === id ? response.app : item);
+      await loadResource("apps");
+      render();
+    } catch (error) {
+      showToast("收藏设置失败", errorDetails(error).message, "error");
+    }
+  }
+
+  async function launchApplication(id) {
+    const app = state.apps.find((item) => get(item, "id") === id);
+    if (!app) return;
+    try {
+      const launch = await apiRequest(`/api/v1/apps/${encodeURIComponent(id)}/launch`, { method: "POST", body: {} });
+      const kind = String(get(launch, "kind") || "");
+      if (kind === "browser") {
+        const opened = window.open(get(launch, "endpoint"), "_blank", "noopener,noreferrer");
+        if (opened) opened.opener = null;
+        else showToast("浏览器阻止了新窗口", "请允许当前管理中心打开新窗口。", "error");
+      } else if (kind === "command") {
+        await copyText(get(launch, "command"), "SSH 命令");
+      } else if (kind === "file") {
+        await downloadRDPLaunch(id, String(get(launch, "launch_token") || ""), String(get(launch, "file_url") || ""));
+      } else {
+        await copyText(get(launch, "endpoint"), "公网地址");
+      }
+    } catch (error) {
+      showToast("应用启动失败", errorDetails(error).message, "error");
+    }
+  }
+
   async function toggleTunnel(id) {
     const tunnel = state.tunnels.find((item) => tunnelId(item) === id);
     if (!tunnel) return;
@@ -1112,7 +1181,7 @@
         method: "POST", headers: { "Idempotency-Key": operation, "If-Match": String(revision) },
       });
       showToast(enabled ? "停用配置已提交" : "启用配置已提交", "页面将重新读取实际生效和外部验证状态。");
-      await Promise.all([loadResource("tunnels"), loadResource("devices"), loadMonitor()]);
+      await Promise.all([loadResource("tunnels"), loadResource("apps"), loadResource("devices"), loadMonitor()]);
     } catch (error) {
       showToast("状态变更失败", errorDetails(error).message, "error");
     }
@@ -1133,7 +1202,7 @@
       showToast("访问通道已删除", "配置已从管理中心删除，是否已同步以设备实际生效状态为准。" );
       state.tunnels = state.tunnels.filter((item) => tunnelId(item) !== id);
       render();
-      await Promise.all([loadResource("tunnels"), loadResource("audit"), loadResource("devices")]);
+      await Promise.all([loadResource("tunnels"), loadResource("apps"), loadResource("audit"), loadResource("devices")]);
       render();
     } catch (error) {
       showToast("删除失败", errorDetails(error).message, "error");
@@ -1259,7 +1328,7 @@
           relay_instance: { ...relayFor(item), engine_state: "stopped" } }
         : item);
       render();
-      await Promise.all([loadResource("devices"), loadResource("tunnels"), loadResource("audit")]);
+      await Promise.all([loadResource("devices"), loadResource("tunnels"), loadResource("apps"), loadResource("audit")]);
     } catch (error) {
       if (error.code === "aborted" || !state.dialog) return;
       model.error = error;
@@ -1283,10 +1352,13 @@
     }
   }
 
-  async function downloadRDPLaunch(appID) {
+  async function downloadRDPLaunch(appID, launchToken = "", fileURL = "") {
     try {
-      const response = await fetch(`${state.baseURL}/api/v1/apps/${encodeURIComponent(appID)}/launch-file?format=rdp`, {
-        headers: { Accept: "application/rdp", Authorization: `Bearer ${state.token}` }, credentials: "same-origin", cache: "no-store",
+      const path = fileURL.startsWith("/api/v1/") ? fileURL : `/api/v1/apps/${encodeURIComponent(appID)}/launch-file?format=rdp`;
+      const headers = { Accept: "application/rdp", Authorization: `Bearer ${state.token}` };
+      if (launchToken) headers["X-Yunqiao-Launch"] = launchToken;
+      const response = await fetch(`${state.baseURL}${path}`, {
+        headers, credentials: "same-origin", cache: "no-store",
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null);
@@ -1410,6 +1482,7 @@
     else if (action === "refresh-monitor") loadMonitor();
     else if (action === "verify-tunnel") verifyTunnel(button.dataset.id);
     else if (action === "refresh-tunnels") loadResource("tunnels");
+    else if (action === "refresh-apps") loadResource("apps");
     else if (action === "refresh-devices") loadResource("devices");
     else if (action === "refresh-audit") loadResource("audit");
     else if (action === "refresh-health") loadHealth();
@@ -1443,9 +1516,15 @@
       const tunnel = state.tunnels.find((item) => tunnelId(item) === button.dataset.id);
       if (tunnel) openTunnelForm(tunnel);
     }
+    else if (action === "edit-app") {
+      const app = state.apps.find((item) => get(item, "id") === button.dataset.id);
+      if (app?.channel) openTunnelForm(app.channel);
+    }
     else if (action === "delete-tunnel") deleteTunnel(button.dataset.id);
     else if (action === "toggle-tunnel") toggleTunnel(button.dataset.id);
     else if (action === "download-rdp") downloadRDPLaunch(button.dataset.id);
+    else if (action === "launch-app") launchApplication(button.dataset.id);
+    else if (action === "favorite-app") toggleAppFavorite(button.dataset.id);
     else if (action === "run-diagnostic") runDiagnostic();
     else if (action === "toggle-stage") {
       const stage = Number(button.dataset.stage);
@@ -1475,6 +1554,15 @@
       }
       return;
     }
+    if (event.target.id === "app-search") {
+      const position = event.target.selectionStart;
+      state.appQuery = event.target.value;
+      render();
+      const input = document.querySelector("#app-search");
+      input.focus();
+      input.setSelectionRange(position, position);
+      return;
+    }
     if (event.target.id === "tunnel-search") {
       const position = event.target.selectionStart;
       state.tunnelQuery = event.target.value;
@@ -1487,6 +1575,7 @@
 
   document.addEventListener("change", (event) => {
     if (event.target.id === "revoke-confirm") document.querySelector("#confirm-revoke").disabled = !event.target.checked;
+    else if (event.target.id === "app-device-filter") { state.appDevice = event.target.value; render(); document.querySelector("#app-device-filter").focus(); }
     else if (event.target.dataset.draft === "device_id") { state.tunnelDraft.device_id = event.target.value; renderDialog(); document.querySelector("#tunnel-device").focus(); }
     else if (event.target.dataset.draft === "type") {
       state.tunnelDraft.type = event.target.value;

@@ -31,6 +31,34 @@ const fixture = {
   verified: {},
   setupRequired: true,
 };
+function appLaunchKind(item) {
+  if (item.template_id === 'ssh') return 'command';
+  if (item.template_id === 'rdp') return 'file';
+  return item.type === 'http' ? 'browser' : 'endpoint';
+}
+function appRecords() {
+  return fixture.tunnels.map((item) => ({
+    id: item.app_id || `app_${(item.channel_id || item.tunnel_id).replace(/^ch_/, '')}`,
+    device_id: item.device_id, channel_id: item.channel_id || item.tunnel_id, name: item.name,
+    template_id: item.template_id || '', template_version: item.template_version || '', launch_kind: appLaunchKind(item),
+    favorite: item.favorite === true, sort_order: Number(item.sort_order || 0), channel: item,
+  }));
+}
+function createFixtureTunnel(data) {
+  const { operation_id, expected_revision, ...fields } = data;
+  const revision = Number(expected_revision || 0) + 1;
+  const created = { channel_id: `ch_created_${fixture.tunnels.length + 1}`, ...fields, enabled: true, desired_revision: revision, observed_revision: Number(expected_revision || 0) };
+  created.app_id = `app_${created.channel_id.replace(/^ch_/, '')}`;
+  if (created.type === 'tcp') {
+    if (!created.remote_port) created.remote_port = 37300 + fixture.tunnels.filter((item) => item.type === 'tcp').length;
+    created.custom_domain = '';
+    created.public_endpoint = `127.0.0.1:${created.remote_port}`;
+    if (created.template_id === 'ssh') created.launch_command = `ssh -p ${created.remote_port} ${created.username_hint ? `${created.username_hint}@` : ''}127.0.0.1`;
+  }
+  fixture.tunnels.push(created);
+  return { created, revision, operation_id };
+}
+
 function monitorPayload() {
   let todayIn = 0;
   let todayOut = 0;
@@ -166,23 +194,50 @@ const server = http.createServer(async (req, res) => {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
         if (fixture.tunnelError === 'port_conflict') { apiError(res, 409, 'port_conflict', '测试：TCP 端口已被占用'); return; }
         if (fixture.tunnelError) { apiError(res, 422, 'custom_domain_conflict', '测试：域名已被使用'); return; }
-        const { operation_id, expected_revision, ...fields } = data;
-        const revision = Number(expected_revision || 0) + 1;
-        const created = { channel_id: `ch_created_${fixture.tunnels.length + 1}`, ...fields, enabled: true, desired_revision: revision, observed_revision: Number(expected_revision || 0) };
-        if (created.type === 'tcp') {
-          if (!created.remote_port) created.remote_port = 37300 + fixture.tunnels.filter((item) => item.type === 'tcp').length;
-          created.custom_domain = '';
-          created.public_endpoint = `127.0.0.1:${created.remote_port}`;
-          if (created.template_id === 'ssh') created.launch_command = `ssh -p ${created.remote_port} ${created.username_hint ? `${created.username_hint}@` : ''}127.0.0.1`;
-          if (created.template_id === 'rdp') created.app_id = `app_${created.channel_id.replace(/^ch_/, '')}`;
-        }
-        fixture.tunnels.push(created); json(res, 201, { channel: created, revision, operation_id }); return;
+        const { created, revision, operation_id } = createFixtureTunnel(data);
+        json(res, 201, { channel: created, revision, operation_id }); return;
       }
       const revoke = route.match(/^\/api\/v1\/devices\/([^/]+)\/revoke$/);
       if (revoke && req.method === 'POST') {
         const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
         fixture.devices = fixture.devices.map((item) => item.device_id === revoke[1] ? { ...item, status: 'revoked', relay_instance: { ...item.relay_instance, engine_state: 'stopped' } } : item);
         json(res, 200, { status: 'revoked' }); return;
+      }
+      if (route === '/api/v1/apps' && req.method === 'GET') {
+        const query = (url.searchParams.get('query') || '').toLowerCase();
+        const deviceID = url.searchParams.get('device_id') || '';
+        const apps = appRecords().filter((app) => (!deviceID || app.device_id === deviceID) && (!query || `${app.name} ${app.template_id} ${app.launch_kind}`.toLowerCase().includes(query)));
+        json(res, 200, { apps, next_cursor: '', total: apps.length }); return;
+      }
+      if (route === '/api/v1/apps' && req.method === 'POST') {
+        const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
+        if (fixture.tunnelError) { apiError(res, 409, 'port_conflict', '测试：端口冲突'); return; }
+        const { created, revision, operation_id } = createFixtureTunnel(data);
+        const app = appRecords().find((item) => item.channel_id === created.channel_id);
+        json(res, 201, { app, channel: created, revision, operation_id }); return;
+      }
+      const appLaunch = route.match(/^\/api\/v1\/apps\/([^/]+)\/launch$/);
+      if (appLaunch && req.method === 'POST') {
+        requests.push({ method: req.method, path: url.pathname, body: {} });
+        const app = appRecords().find((item) => item.id === appLaunch[1]);
+        if (!app) { apiError(res, 404, 'not_found', '应用不存在'); return; }
+        const item = fixture.tunnels.find((entry) => (entry.channel_id || entry.tunnel_id) === app.channel_id);
+        const result = { app_id: app.id, channel_id: app.channel_id, kind: app.launch_kind, endpoint: item.public_endpoint || '', state: item.state || 'pending', revision: item.desired_revision, expires_at: '2026-11-25T08:01:00Z' };
+        if (app.launch_kind === 'browser') result.endpoint = item.public_url || `http://${item.custom_domain}`;
+        if (app.launch_kind === 'command') result.command = item.launch_command;
+        if (app.launch_kind === 'file') { result.file_url = `/api/v1/apps/${app.id}/launch-file?format=rdp`; result.launch_token = 'l'.repeat(64); }
+        json(res, 200, result); return;
+      }
+      const appMatch = route.match(/^\/api\/v1\/apps\/([^/]+)$/);
+      if (appMatch && req.method === 'PATCH') {
+        const data = await body(req); requests.push({ method: req.method, path: url.pathname, body: data });
+        fixture.tunnels = fixture.tunnels.map((item) => (item.app_id || `app_${(item.channel_id || item.tunnel_id).replace(/^ch_/, '')}`) === appMatch[1] ? { ...item, ...(data.favorite !== undefined ? { favorite: data.favorite } : {}), ...(data.sort_order !== undefined ? { sort_order: data.sort_order } : {}), ...(data.name ? { name: data.name } : {}) } : item);
+        json(res, 200, { app: appRecords().find((item) => item.id === appMatch[1]), revision: data.expected_revision || 0, operation_id: data.operation_id }); return;
+      }
+      if (appMatch && req.method === 'DELETE') {
+        requests.push({ method: req.method, path: url.pathname, body: {} });
+        fixture.tunnels = fixture.tunnels.filter((item) => (item.app_id || `app_${(item.channel_id || item.tunnel_id).replace(/^ch_/, '')}`) !== appMatch[1]);
+        json(res, 200, { deleted: true }); return;
       }
       const rdpLaunch = route.match(/^\/api\/v1\/apps\/([^/]+)\/launch-file$/);
       if (rdpLaunch && req.method === 'GET') {
@@ -329,7 +384,7 @@ try {
   await goto('');
   await waitFor(`document.querySelector('#setup-password')`);
   await check('首次安装显示密码与管理中心地址设置', `document.querySelector('#setup-password') && document.querySelector('#setup-public-url') && !document.querySelector('#admin-token')`);
-  await check('manager 设备位于访问通道之前且无独立诊断菜单', `document.querySelectorAll('.nav-item').length === 4 && document.querySelectorAll('.nav-item')[1].dataset.route === 'devices' && document.querySelectorAll('.nav-item')[2].dataset.route === 'tunnels' && !document.querySelector('[data-route="diagnostics"]')`);
+  await check('manager 设备位于访问通道之前且无独立诊断菜单', `document.querySelectorAll('.nav-item').length === 5 && document.querySelectorAll('.nav-item')[1].dataset.route === 'devices' && document.querySelectorAll('.nav-item')[2].dataset.route === 'apps' && document.querySelectorAll('.nav-item')[3].dataset.route === 'tunnels' && !document.querySelector('[data-route="diagnostics"]')`);
   await setValue('#setup-password', 'x');
   await setValue('#setup-password-confirm', 'different-password');
   await click('#login-submit');
@@ -512,6 +567,37 @@ try {
   await click(`[data-action="download-rdp"][data-id="${rdpApp}"]`);
   await waitFor(`document.querySelector('#toast-region').innerText.includes('RDP 连接文件已生成')`);
   results.push({ name: 'RDP 下载通过同源 Bearer API 获取文件', pass: requests.some((item) => item.app_id === rdpApp && item.path === `/api/v1/apps/${rdpApp}/launch-file` && item.query === '?format=rdp') });
+
+  await click('[data-route="apps"]');
+  await waitFor(`document.querySelectorAll('.app-card').length >= 4`);
+  await check('应用中心展示四类资源及健康边界', `document.querySelectorAll('.app-card').length >= 4 && document.querySelector('#main-content').innerText.includes('不把缺少外部证据描述为可用')`);
+  await setValue('#app-search', 'command');
+  await check('应用搜索只保留匹配 SSH 卡片', `document.querySelectorAll('.app-card').length === 1 && document.querySelector('.app-card').innerText.includes('SSH 模板测试')`);
+  const sshApp = appRecords().find((item) => item.name === 'SSH 模板测试').id;
+  await click(`[data-action="favorite-app"][data-id="${sshApp}"]`);
+  await waitFor(`document.querySelector('[data-app-id="${sshApp}"] [data-action="favorite-app"]')?.innerText.includes('★')`);
+  results.push({ name: '应用收藏通过 PATCH 持久化请求', pass: requests.some((item) => item.path === `/api/v1/apps/${sshApp}` && item.method === 'PATCH' && item.body?.favorite === true) });
+  await evaluate(`window.__copiedText = ''; document.execCommand = () => { window.__copiedText = document.activeElement?.value || ''; return true; }`);
+  await click(`[data-action="launch-app"][data-id="${sshApp}"]`);
+  await waitFor(`window.__copiedText.includes('ssh -p')`);
+  await check('应用中心 SSH 启动复制后端命令', `window.__copiedText === 'ssh -p 37301 root@127.0.0.1'`);
+  await setValue('#app-search', '');
+  await setValue('#app-device-filter', 'dev_alt');
+  await check('应用设备筛选提供明确空态', `document.querySelector('.empty-state')?.innerText.includes('没有匹配的应用')`);
+  await setValue('#app-device-filter', '');
+  const genericApp = appRecords().find((item) => item.name === 'TCP SSH 测试').id;
+  await evaluate(`window.__copiedText = ''`);
+  await click(`[data-action="launch-app"][data-id="${genericApp}"]`);
+  await waitFor(`window.__copiedText.includes('127.0.0.1:37300')`);
+  await check('通用 TCP 应用启动复制主机端口', `window.__copiedText === '127.0.0.1:37300'`);
+  await evaluate(`window.__openedURL = ''; window.open = (url) => { window.__openedURL = url; return { opener: null }; }`);
+  const browserApp = appRecords().find((item) => item.name === '新建测试服务').id;
+  await click(`[data-action="launch-app"][data-id="${browserApp}"]`);
+  await waitFor(`window.__openedURL.includes('new.example.com')`);
+  await check('HTTP 应用启动使用浏览器入口', `window.__openedURL.startsWith('http://new.example.com')`);
+  await click(`[data-action="launch-app"][data-id="${rdpApp}"]`);
+  await waitFor(`document.querySelector('#toast-region').innerText.includes('RDP 连接文件已生成')`);
+  results.push({ name: '应用 RDP 启动使用短时票据头且 URL 无票据', pass: requests.some((item) => item.path === `/api/v1/apps/${rdpApp}/launch`) && !requests.some((item) => item.query?.includes('launch_token')) });
   await shot('manager-tunnels-1440.png');
 
   await click('[data-route="devices"]');
@@ -555,7 +641,7 @@ try {
 
   for (const width of [768, 390]) {
     await viewport(width, width === 390 ? 844 : 1024);
-    for (const route of ['dashboard', 'tunnels', 'devices', 'settings']) {
+    for (const route of ['dashboard', 'apps', 'tunnels', 'devices', 'settings']) {
       await evaluate(`location.hash = ${JSON.stringify(`#${route}`)}`);
       await sleep(120);
       await check(`${width} ${route} 无横向溢出`, `document.documentElement.scrollWidth <= innerWidth`);

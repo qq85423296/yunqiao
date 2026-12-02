@@ -101,6 +101,7 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 			if err != nil {
 				return err
 			}
+			normalized = ensureGeneratedAppID(normalized)
 			if normalized.Type == "tcp" {
 				port, err := reservePort(conn, normalized.ChannelID, normalized.RemotePort, command.Relay, command.OperationID, s.now().UTC())
 				if err != nil {
@@ -114,6 +115,9 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 				return err
 			}
 			if err := insertChannel(conn, normalized); err != nil {
+				return err
+			}
+			if err := upsertApp(conn, normalized); err != nil {
 				return err
 			}
 			if normalized.Type == "tcp" && !normalized.Enabled {
@@ -137,6 +141,10 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 			if normalized.Enabled != existing.Enabled {
 				return fmt.Errorf("%w: use the enable or disable mutation for lifecycle changes", ErrInvalidInput)
 			}
+			if existing.AppID != "" {
+				normalized.AppID = existing.AppID
+			}
+			normalized = ensureGeneratedAppID(normalized)
 			normalized.CreatedAt = existing.CreatedAt
 			normalized.UpdatedAt = s.now().UTC()
 			if normalized.Type == "tcp" {
@@ -156,6 +164,9 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 				return err
 			}
 			if err := updateChannel(conn, normalized); err != nil {
+				return err
+			}
+			if err := upsertApp(conn, normalized); err != nil {
 				return err
 			}
 			if normalized.Type == "tcp" {
@@ -210,6 +221,9 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 				UPDATE port_leases SET state = ?, operation_id = ?, updated_at = ? WHERE channel_id = ?`,
 				LeaseReleasing, command.OperationID, timeNanos(s.now().UTC()), existing.ChannelID,
 			); err != nil {
+				return err
+			}
+			if err := deleteApp(conn, existing.ChannelID); err != nil {
 				return err
 			}
 			result, err := conn.ExecContext(context.Background(), "DELETE FROM channels WHERE channel_id = ?", existing.ChannelID)
@@ -312,7 +326,15 @@ func storeOperation(conn *sql.Conn, operationID, requestHash string, change Chan
 }
 
 func insertChannel(conn *sql.Conn, channel Channel) error {
-	_, err := conn.ExecContext(context.Background(), `
+	var existingID string
+	err := conn.QueryRowContext(context.Background(), "SELECT channel_id FROM channels WHERE channel_id = ?", channel.ChannelID).Scan(&existingID)
+	if err == nil {
+		return ErrChannelExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = conn.ExecContext(context.Background(), `
 		INSERT INTO channels (
 			channel_id, device_id, name, type, local_ip, local_port,
 			custom_domain, remote_port, template_id, template_version, username_hint, display_mode, app_id, note, enabled, created_at, updated_at

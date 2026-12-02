@@ -115,6 +115,30 @@ func mergeTunnelPatch(existing channels.Channel, patch tunnelPatchInput) (channe
 	return merged, nil
 }
 
+func (s *Service) createTunnel(input tunnelWriteInput, r *http.Request) (channels.Change, error) {
+	operationID, err := tunnelOperationID(r, input.OperationID)
+	if err != nil {
+		return channels.Change{}, err
+	}
+	expectedRevision, err := tunnelExpectedRevision(r, input.ExpectedRevision)
+	if err != nil {
+		return channels.Change{}, err
+	}
+	input.Channel.ChannelID = channelIDForOperation(operationID)
+	input.Channel, err = normalizeTemplateChannel(input.Channel, nil)
+	if err != nil {
+		return channels.Change{}, err
+	}
+	input.Channel.Enabled = true
+	if strings.TrimSpace(input.Channel.Type) == "" {
+		input.Channel.Type = "http"
+	}
+	return s.applyChannelCommand(channels.Command{
+		Action: channels.MutationCreate, Channel: input.Channel,
+		OperationID: operationID, ExpectedRevision: expectedRevision,
+	})
+}
+
 func channelIDForOperation(operationID string) string {
 	digest := sha256.Sum256([]byte("yunqiao-channel\x00" + operationID))
 	return "ch_" + hex.EncodeToString(digest[:])[:24]

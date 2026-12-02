@@ -41,7 +41,7 @@ func TestOpenDBVerifiesPragmasAndRequiredTables(t *testing.T) {
 		t.Fatalf("journal mode = %q", journalMode)
 	}
 	for _, table := range []string{
-		"channels", "config_revisions", "apply_reports", "device_projection",
+		"channels", "apps", "app_preferences", "config_revisions", "apply_reports", "device_projection",
 		"diagnostic_tasks", "diagnostic_results",
 	} {
 		var count int

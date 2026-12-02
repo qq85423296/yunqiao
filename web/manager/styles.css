@@ -287,6 +287,10 @@ tbody tr:hover { background: var(--surface-2); }
 .data-card-meta span { color: var(--muted); font-size: 12px; }
 .data-card-meta strong { color: var(--ink-2); font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
 .data-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
+.app-library.mobile-data-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.app-card { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.app-card:last-child { border-bottom: 1px solid var(--line); }
+.app-card .field-help { margin: 12px 0 0; }
 
 /* 通道：公网入口与设备/本地配置分离 */
 .tunnel-collection-list { display: grid; }
@@ -470,6 +474,7 @@ input, textarea { caret-color: var(--accent); }
 .device-status { display: flex; align-items: center; gap: 6px; margin-top: 5px; color: var(--muted); font-size: 11px; }
 
 @media (max-width: 800px) {
+  .app-library.mobile-data-list { grid-template-columns: 1fr; }
   .heading-actions .button, .data-card-actions .button, .material-actions .button { min-height: 44px; }
   .icon-button, .material-value .icon-button { width: 44px; height: 44px; }
   .health-strip { flex-wrap: wrap; gap: 10px 16px; }

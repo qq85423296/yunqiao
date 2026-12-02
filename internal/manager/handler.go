@@ -130,10 +130,12 @@ func (s *Service) Handler(adminToken string) http.Handler {
 			writeManagerJSON(w, http.StatusOK, map[string]interface{}{"templates": apps.Templates()})
 		case path == "/api/v1/tunnels":
 			s.handleTunnels(w, r, adminHash)
+		case path == "/api/v1/apps":
+			s.handleApps(w, r, adminHash)
 		case strings.HasPrefix(path, "/api/v1/tunnels/"):
 			s.handleTunnelAction(w, r, adminHash)
 		case strings.HasPrefix(path, "/api/v1/apps/"):
-			s.handleAppLaunchFile(w, r, adminHash)
+			s.handleApps(w, r, adminHash)
 		case path == "/api/v1/diagnostics":
 			s.handleDiagnostics(w, r, adminHash)
 		case path == "/api/v1/audit":
@@ -225,35 +227,12 @@ func (s *Service) handleTunnels(w http.ResponseWriter, r *http.Request, adminHas
 		if !decodeManagerJSON(w, r, &input) {
 			return
 		}
-		operationID, err := tunnelOperationID(r, input.OperationID)
+		change, err := s.createTunnel(input, r)
 		if err != nil {
 			writeManagerError(w, err)
 			return
 		}
-		expectedRevision, err := tunnelExpectedRevision(r, input.ExpectedRevision)
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		input.Channel.ChannelID = channelIDForOperation(operationID)
-		input.Channel, err = normalizeTemplateChannel(input.Channel, nil)
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		input.Channel.Enabled = true
-		if strings.TrimSpace(input.Channel.Type) == "" {
-			input.Channel.Type = "http"
-		}
-		change, err := s.applyChannelCommand(channels.Command{
-			Action: channels.MutationCreate, Channel: input.Channel,
-			OperationID: operationID, ExpectedRevision: expectedRevision,
-		})
-		if err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		created, _ := channelFromChange(change, input.Channel.ChannelID)
+		created, _ := channelFromChange(change, channelIDForOperation(change.OperationID))
 		writeManagerJSON(w, http.StatusCreated, map[string]interface{}{
 			"channel": created, "revision": change.Revision, "operation_id": change.OperationID,
 			"observed_revision": 0, "external_access": "unverified",

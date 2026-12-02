@@ -1,5 +1,6 @@
-// Package channels stores manager-owned HTTP channels, immutable desired
-// configuration revisions, observed apply reports and diagnostic evidence.
+// Package channels stores manager-owned HTTP/TCP channels, their application
+// projections, immutable desired configuration revisions, observed apply
+// reports and diagnostic evidence.
 // It deliberately has no dependency on the control-plane device database.
 package channels
 
@@ -19,7 +20,7 @@ import (
 const busyTimeoutMilliseconds = 5000
 
 var (
-	// ErrNotFound identifies a missing channel, revision, projection or task.
+	// ErrNotFound identifies a missing channel, app, revision, projection or task.
 	ErrNotFound = errors.New("channels: record not found")
 	// ErrInvalidInput identifies malformed manager input or connector evidence.
 	ErrInvalidInput = errors.New("channels: invalid input")
@@ -153,6 +154,9 @@ func (s *Store) initialize() error {
 	if _, err := conn.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("initialize channels SQLite schema: %w", err)
 	}
+	if err := backfillApps(conn); err != nil {
+		return fmt.Errorf("backfill channel applications: %w", err)
+	}
 	return nil
 }
 
@@ -249,6 +253,30 @@ CREATE INDEX IF NOT EXISTS channels_device_order
 	ON channels(device_id, created_at, channel_id);
 CREATE UNIQUE INDEX IF NOT EXISTS channels_unique_app_id
 	ON channels(app_id) WHERE app_id <> '';
+
+CREATE TABLE IF NOT EXISTS apps (
+	id TEXT PRIMARY KEY NOT NULL,
+	device_id TEXT NOT NULL,
+	channel_id TEXT NOT NULL UNIQUE,
+	name TEXT NOT NULL,
+	template_id TEXT NOT NULL DEFAULT '',
+	template_version TEXT NOT NULL DEFAULT '',
+	launch_kind TEXT NOT NULL CHECK (launch_kind IN ('browser', 'endpoint', 'command', 'file')),
+	config_json TEXT NOT NULL,
+	sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN -1000000 AND 1000000),
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS apps_device_order
+	ON apps(device_id, created_at, id);
+CREATE TABLE IF NOT EXISTS app_preferences (
+	app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE ON UPDATE CASCADE,
+	subject_id TEXT NOT NULL DEFAULT 'admin',
+	favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+	sort_order INTEGER CHECK (sort_order BETWEEN -1000000 AND 1000000),
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (app_id, subject_id)
+);
 
 CREATE TABLE IF NOT EXISTS port_leases (
 	instance_id TEXT NOT NULL,
