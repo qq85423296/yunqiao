@@ -36,7 +36,7 @@ func migrateChannelSchema(conn *sql.Conn) (returnErr error) {
 	if err != nil {
 		return err
 	}
-	required := []string{"remote_port", "template_id", "app_id", "note"}
+	required := []string{"remote_port", "template_id", "app_id", "note", "template_version", "username_hint"}
 	missing := false
 	for _, name := range required {
 		if !columns[name] {
@@ -57,6 +57,8 @@ func migrateChannelSchema(conn *sql.Conn) (returnErr error) {
 		custom_domain TEXT NOT NULL DEFAULT '',
 		remote_port INTEGER CHECK (remote_port BETWEEN 1 AND 65535),
 		template_id TEXT NOT NULL DEFAULT '',
+		template_version TEXT NOT NULL DEFAULT '',
+		username_hint TEXT NOT NULL DEFAULT '',
 		app_id TEXT NOT NULL DEFAULT '',
 		note TEXT NOT NULL DEFAULT '',
 		enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -71,10 +73,10 @@ func migrateChannelSchema(conn *sql.Conn) (returnErr error) {
 	}
 	if _, err := conn.ExecContext(ctx, `INSERT INTO channels_new (
 		channel_id, device_id, name, type, local_ip, local_port,
-		custom_domain, remote_port, template_id, app_id, note, enabled, created_at, updated_at
+		custom_domain, remote_port, template_id, template_version, username_hint, app_id, note, enabled, created_at, updated_at
 	)
 	SELECT channel_id, device_id, name, type, local_ip, local_port,
-		custom_domain, NULL, '', '', '', enabled, created_at, updated_at FROM channels`); err != nil {
+		custom_domain, NULL, '', '', '', '', '', enabled, created_at, updated_at FROM channels`); err != nil {
 		return fmt.Errorf("copy legacy channels: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, "DROP TABLE channels"); err != nil {

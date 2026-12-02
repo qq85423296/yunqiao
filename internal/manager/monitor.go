@@ -45,6 +45,7 @@ type TunnelView struct {
 	ExternalVerified *bool          `json:"external_verified,omitempty"`
 	ExternalProbe    *ExternalProbe `json:"external_probe,omitempty"`
 	PublicEndpoint   string         `json:"public_endpoint,omitempty"`
+	LaunchCommand    string         `json:"launch_command,omitempty"`
 	DesiredRevision  uint64         `json:"desired_revision"`
 	ObservedRevision uint64         `json:"observed_revision"`
 	PortLeaseState   string         `json:"port_lease_state,omitempty"`
@@ -246,6 +247,11 @@ func (s *Service) tunnelViews(items []channels.Channel) []TunnelView {
 				}
 			} else if publicURL, err := s.publicTunnelURL(item); err == nil {
 				view.PublicEndpoint = publicURL
+			}
+		}
+		if item.TemplateID == "ssh" && view.PublicEndpoint != "" {
+			if command, err := sshLaunchCommand(item, view.PublicEndpoint); err == nil {
+				view.LaunchCommand = command
 			}
 		}
 		switch {

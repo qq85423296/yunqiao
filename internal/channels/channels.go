@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"yunqiao/internal/apps"
 	"yunqiao/internal/endpoint"
 	"yunqiao/internal/syncmodel"
 )
@@ -18,20 +19,22 @@ import (
 // Channel is manager-owned desired state. It intentionally contains no
 // observed revision, effective hash or health field.
 type Channel struct {
-	ChannelID    string    `json:"channel_id"`
-	DeviceID     string    `json:"device_id"`
-	Name         string    `json:"name"`
-	Type         string    `json:"type"`
-	LocalIP      string    `json:"local_ip"`
-	LocalPort    int       `json:"local_port"`
-	CustomDomain string    `json:"custom_domain"`
-	RemotePort   *int      `json:"remote_port,omitempty"`
-	TemplateID   string    `json:"template_id,omitempty"`
-	AppID        string    `json:"app_id,omitempty"`
-	Note         string    `json:"note,omitempty"`
-	Enabled      bool      `json:"enabled"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ChannelID       string    `json:"channel_id"`
+	DeviceID        string    `json:"device_id"`
+	Name            string    `json:"name"`
+	Type            string    `json:"type"`
+	LocalIP         string    `json:"local_ip"`
+	LocalPort       int       `json:"local_port"`
+	CustomDomain    string    `json:"custom_domain"`
+	RemotePort      *int      `json:"remote_port,omitempty"`
+	TemplateID      string    `json:"template_id,omitempty"`
+	TemplateVersion string    `json:"template_version,omitempty"`
+	UsernameHint    string    `json:"username_hint,omitempty"`
+	AppID           string    `json:"app_id,omitempty"`
+	Note            string    `json:"note,omitempty"`
+	Enabled         bool      `json:"enabled"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // Change is the desired snapshot a manager should render and publish. Revision
@@ -99,6 +102,8 @@ func normalizeChannel(channel Channel) (Channel, error) {
 	}
 	channel.LocalIP = strings.TrimSpace(channel.LocalIP)
 	channel.TemplateID = strings.TrimSpace(channel.TemplateID)
+	channel.TemplateVersion = strings.TrimSpace(channel.TemplateVersion)
+	channel.UsernameHint = strings.TrimSpace(channel.UsernameHint)
 	channel.AppID = strings.TrimSpace(channel.AppID)
 	channel.Note = strings.TrimSpace(channel.Note)
 	if channel.ChannelID == "" || channel.DeviceID == "" || channel.Name == "" {
@@ -108,8 +113,22 @@ func normalizeChannel(channel Channel) (Channel, error) {
 		return Channel{}, fmt.Errorf("%w: channel name must contain 1 to 64 characters", ErrInvalidInput)
 	}
 	if !validText(channel.ChannelID) || !validText(channel.DeviceID) || !validText(channel.Name) ||
-		!validText(channel.TemplateID) || !validText(channel.AppID) || !validText(channel.Note) {
+		!validText(channel.TemplateID) || !validText(channel.TemplateVersion) || !validText(channel.UsernameHint) || !validText(channel.AppID) || !validText(channel.Note) {
 		return Channel{}, fmt.Errorf("%w: channel text contains invalid characters", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(channel.TemplateVersion) > 32 || utf8.RuneCountInString(channel.UsernameHint) > 64 {
+		return Channel{}, fmt.Errorf("%w: template version or username hint is too long", ErrInvalidInput)
+	}
+	if channel.TemplateID == "" && (channel.TemplateVersion != "" || channel.UsernameHint != "") {
+		return Channel{}, fmt.Errorf("%w: template metadata requires template_id", ErrInvalidInput)
+	}
+	if channel.UsernameHint != "" && channel.TemplateID != "ssh" {
+		return Channel{}, fmt.Errorf("%w: username_hint is only valid for the SSH template", ErrInvalidInput)
+	}
+	if channel.TemplateID == "ssh" {
+		if err := apps.ValidateSSHUsername(channel.UsernameHint); err != nil {
+			return Channel{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
 	}
 	if channel.Type != "http" && channel.Type != "tcp" {
 		return Channel{}, fmt.Errorf("%w: %s", ErrUnsupportedChannelType, channel.Type)
@@ -201,7 +220,7 @@ func classifyChannelError(err error) error {
 }
 
 const channelColumns = `channel_id, device_id, name, type, local_ip, local_port,
-	custom_domain, remote_port, template_id, app_id, note, enabled, created_at, updated_at`
+	custom_domain, remote_port, template_id, template_version, username_hint, app_id, note, enabled, created_at, updated_at`
 
 func getChannel(conn *sql.Conn, channelID string) (Channel, error) {
 	row := conn.QueryRowContext(context.Background(),
@@ -247,8 +266,8 @@ func scanChannel(row scanner) (Channel, error) {
 	var remotePort sql.NullInt64
 	err := row.Scan(&channel.ChannelID, &channel.DeviceID, &channel.Name,
 		&channel.Type, &channel.LocalIP, &channel.LocalPort,
-		&channel.CustomDomain, &remotePort, &channel.TemplateID, &channel.AppID,
-		&channel.Note, &enabled, &createdAt, &updatedAt)
+		&channel.CustomDomain, &remotePort, &channel.TemplateID, &channel.TemplateVersion,
+		&channel.UsernameHint, &channel.AppID, &channel.Note, &enabled, &createdAt, &updatedAt)
 	if err != nil {
 		return Channel{}, err
 	}

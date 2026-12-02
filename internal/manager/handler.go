@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"yunqiao/internal/apps"
 	"yunqiao/internal/channels"
 	"yunqiao/internal/controlplane"
 	"yunqiao/internal/importer"
@@ -122,6 +123,11 @@ func (s *Service) Handler(adminToken string) http.Handler {
 				return
 			}
 			writeManagerJSON(w, http.StatusOK, response)
+		case path == "/api/v1/app-templates":
+			if !managerMethod(w, r, http.MethodGet) || !authorizeManagerAdmin(w, r, adminHash) {
+				return
+			}
+			writeManagerJSON(w, http.StatusOK, map[string]interface{}{"templates": apps.Templates()})
 		case path == "/api/v1/tunnels":
 			s.handleTunnels(w, r, adminHash)
 		case strings.HasPrefix(path, "/api/v1/tunnels/"):
@@ -228,6 +234,11 @@ func (s *Service) handleTunnels(w http.ResponseWriter, r *http.Request, adminHas
 			return
 		}
 		input.Channel.ChannelID = channelIDForOperation(operationID)
+		input.Channel, err = normalizeTemplateChannel(input.Channel, nil)
+		if err != nil {
+			writeManagerError(w, err)
+			return
+		}
 		input.Channel.Enabled = true
 		if strings.TrimSpace(input.Channel.Type) == "" {
 			input.Channel.Type = "http"
@@ -334,7 +345,12 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 			if existing.Type == "tcp" && input.Channel.RemotePort == nil {
 				input.Channel.RemotePort = existing.RemotePort
 			}
-			command.Channel = input.Channel
+			normalized, err := normalizeTemplateChannel(input.Channel, &existing)
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			command.Channel = normalized
 			operationBody = input.OperationID
 			expectedBody = input.ExpectedRevision
 		} else {
@@ -343,6 +359,11 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 				return
 			}
 			merged, err := mergeTunnelPatch(existing, input)
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			merged, err = normalizeTemplateChannel(merged, &existing)
 			if err != nil {
 				writeManagerError(w, err)
 				return

@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS channels (
 	custom_domain TEXT NOT NULL DEFAULT '',
 	remote_port INTEGER CHECK (remote_port BETWEEN 1 AND 65535),
 	template_id TEXT NOT NULL DEFAULT '',
+	template_version TEXT NOT NULL DEFAULT '',
+	username_hint TEXT NOT NULL DEFAULT '',
 	app_id TEXT NOT NULL DEFAULT '',
 	note TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
