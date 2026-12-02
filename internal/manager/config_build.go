@@ -133,6 +133,9 @@ func (s *Service) renderConfig(device protocol.Device, dataToken string, desired
 	frpcTunnels := enabledFRPCTunnels(tunnels)
 	routeDomains := make(map[string]string, len(frpcTunnels))
 	for index := range frpcTunnels {
+		if frpcTunnels[index].Type != "http" {
+			continue
+		}
 		frpcTunnels[index].CustomDomain = routingCustomDomain(syncmodel.Tunnel{ChannelID: frpcTunnels[index].Name, CustomDomain: frpcTunnels[index].CustomDomain}, vhostHTTPPort)
 		routeDomains[frpcTunnels[index].Name] = frpcTunnels[index].CustomDomain
 	}
@@ -193,6 +196,9 @@ func (s *Service) effectiveVhostHTTPPort(device protocol.Device, desired []chann
 	selected := device.RelayInstance.VhostHTTPPort
 	explicit := make(map[int]struct{})
 	for _, tunnel := range desired {
+		if tunnel.Type != "http" {
+			continue
+		}
 		entry, err := endpoint.ParseCustomDomain(tunnel.CustomDomain)
 		if err != nil {
 			return 0, err
@@ -289,21 +295,25 @@ func stableTunnels(desired []channels.Channel) []syncmodel.Tunnel {
 		tunnels = append(tunnels, syncmodel.Tunnel{
 			ChannelID: channel.ChannelID, Name: channel.Name, Type: channel.Type,
 			LocalIP: channel.LocalIP, LocalPort: channel.LocalPort,
-			CustomDomain: channel.CustomDomain, Enabled: channel.Enabled,
+			CustomDomain: channel.CustomDomain, RemotePort: channel.RemotePort, Enabled: channel.Enabled,
 		})
 	}
 	return tunnels
 }
 
-func enabledFRPCTunnels(tunnels []syncmodel.Tunnel) []frp.HTTPTunnel {
-	result := make([]frp.HTTPTunnel, 0, len(tunnels))
+func enabledFRPCTunnels(tunnels []syncmodel.Tunnel) []frp.Tunnel {
+	result := make([]frp.Tunnel, 0, len(tunnels))
 	for _, tunnel := range tunnels {
 		if !tunnel.Enabled {
 			continue
 		}
-		result = append(result, frp.HTTPTunnel{
-			Name: tunnel.ChannelID, LocalIP: tunnel.LocalIP,
-			LocalPort: tunnel.LocalPort, CustomDomain: tunnel.CustomDomain,
+		remotePort := 0
+		if tunnel.RemotePort != nil {
+			remotePort = *tunnel.RemotePort
+		}
+		result = append(result, frp.Tunnel{
+			Name: tunnel.ChannelID, Type: tunnel.Type, LocalIP: tunnel.LocalIP,
+			LocalPort: tunnel.LocalPort, CustomDomain: tunnel.CustomDomain, RemotePort: remotePort,
 		})
 	}
 	return result

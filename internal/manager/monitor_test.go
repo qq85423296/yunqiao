@@ -146,7 +146,7 @@ func TestMonitorReadsCanonicalAndWireTraffic(t *testing.T) {
 	var adminRequests atomic.Int32
 	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		adminRequests.Add(1)
-		if r.URL.Path != "/api/proxy/http" {
+		if r.URL.Path != "/api/proxy/http" && r.URL.Path != "/api/proxy/tcp" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -156,6 +156,10 @@ func TestMonitorReadsCanonicalAndWireTraffic(t *testing.T) {
 			return
 		}
 		canonical := frp.CanonicalProxyName(environment.device.DeviceID, "ch_canonical")
+		if r.URL.Path == "/api/proxy/tcp" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"proxies": []map[string]interface{}{}})
+			return
+		}
 		wire := monitorTestWireProxyName(environment.device, "ch_wire")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"proxies": []map[string]interface{}{
 			{"name": canonical, "type": "http", "status": "online", "todayTrafficIn": 1234, "todayTrafficOut": 456},
@@ -196,8 +200,8 @@ func TestMonitorReadsCanonicalAndWireTraffic(t *testing.T) {
 	if response.Channels[0].ExternalVerified == nil || !*response.Channels[0].ExternalVerified || response.Channels[1].ExternalVerified != nil {
 		t.Fatalf("external evidence = %+v", response.Channels)
 	}
-	if adminRequests.Load() != 1 {
-		t.Fatalf("dedicated Admin requests = %d, want one per device", adminRequests.Load())
+	if adminRequests.Load() != 2 {
+		t.Fatalf("dedicated Admin requests = %d, want HTTP and TCP reads per device", adminRequests.Load())
 	}
 }
 
@@ -314,7 +318,9 @@ func TestDisableClearsExternalVerification(t *testing.T) {
 
 type monitorRoundTripFunc func(*http.Request) (*http.Response, error)
 
-func (f monitorRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+func (f monitorRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
 func TestOlderProbeCannotOverwriteNewerResult(t *testing.T) {
 	environment := newMonitorTestEnvironment(t, nil, nil, false, 0)

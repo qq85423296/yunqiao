@@ -241,20 +241,35 @@ func (s *Store) Apply(command Command, publishers ...ConfigPublisher) (Change, e
 	return change, err
 }
 
+// Replay returns a previously committed result without consulting live device
+// or relay state. It is used before current-state validation in the API layer.
+func (s *Store) Replay(command Command) (Change, bool, error) {
+	if command.OperationID == "" {
+		return Change{}, false, nil
+	}
+	requestHash, err := commandRequestHash(command)
+	if err != nil {
+		return Change{}, false, err
+	}
+	var result Change
+	var found bool
+	err = s.transaction(func(conn *sql.Conn) error {
+		var err error
+		result, found, err = loadOperation(conn, command.OperationID, requestHash)
+		return err
+	})
+	return result, found, err
+}
+
 func commandRequestHash(command Command) (string, error) {
-	// Runtime lifecycle fields are observations, not mutation input. Only the
-	// relay identity and allocation range participate in idempotency.
+	// Relay identity and pool metadata are resolved from the authenticated device,
+	// not supplied by the caller. Runtime state and derived relay fields are excluded.
 	stable := struct {
-		Action           Mutation           `json:"action"`
-		Channel          Channel            `json:"channel"`
-		RelayInstanceID  string             `json:"relay_instance_id"`
-		RemotePortRange  protocol.PortRange `json:"remote_port_range"`
-		ExpectedRevision *uint64            `json:"expected_revision,omitempty"`
+		Action           Mutation `json:"action"`
+		Channel          Channel  `json:"channel"`
+		ExpectedRevision *uint64  `json:"expected_revision,omitempty"`
 	}{
-		Action: command.Action, Channel: command.Channel,
-		RelayInstanceID:  command.Relay.RelayInstanceID,
-		RemotePortRange:  command.Relay.RemotePortRange,
-		ExpectedRevision: command.ExpectedRevision,
+		Action: command.Action, Channel: command.Channel, ExpectedRevision: command.ExpectedRevision,
 	}
 	encoded, err := json.Marshal(stable)
 	if err != nil {

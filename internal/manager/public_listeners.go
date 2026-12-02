@@ -83,7 +83,7 @@ func (s *Service) syncPublicListeners(device protocol.Device, envelope syncmodel
 	}
 	desired := make(map[int]syncmodel.Tunnel)
 	for _, tunnel := range envelope.Tunnels {
-		if !tunnel.Enabled {
+		if !tunnel.Enabled || tunnel.Type != "http" {
 			continue
 		}
 		entry, err := endpoint.ParseCustomDomain(tunnel.CustomDomain)

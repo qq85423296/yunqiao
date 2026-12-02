@@ -93,7 +93,7 @@ type Service struct {
 	externalProbes          map[string]ExternalProbe
 	externalProbeGeneration map[string]uint64
 	externalClient          *http.Client
-	monitorWG       sync.WaitGroup
+	monitorWG               sync.WaitGroup
 
 	syncMu sync.Mutex
 	syncCh chan struct{}
@@ -435,6 +435,9 @@ func (s *Service) startDevice(ctx context.Context, device protocol.Device, admin
 		_ = s.stopDevice(ctx, device)
 		return fmt.Errorf("start public port router: %w", err)
 	}
+	if err := s.reconcilePortLeases(ctx, device, envelope, adminPort); err != nil {
+		return fmt.Errorf("reconcile TCP port leases: %w", err)
+	}
 	return nil
 }
 
@@ -505,6 +508,9 @@ func (s *Service) stopDevice(ctx context.Context, device protocol.Device) error 
 func (s *Service) policyFor(device protocol.Device, envelope syncmodel.ConfigEnvelope, dataToken string) frp.Policy {
 	ports := make(map[int]struct{})
 	for _, tunnel := range envelope.Tunnels {
+		if tunnel.Type != "http" {
+			continue
+		}
 		entry, err := endpoint.ParseCustomDomain(tunnel.CustomDomain)
 		if err == nil && entry.Port != 0 {
 			ports[entry.Port] = struct{}{}
@@ -513,20 +519,32 @@ func (s *Service) policyFor(device protocol.Device, envelope syncmodel.ConfigEnv
 	aliasAdditional := len(ports) > 1
 	proxies := make([]frp.ProxyPolicy, 0, len(envelope.Tunnels))
 	for _, tunnel := range envelope.Tunnels {
-		entry, err := endpoint.ParseCustomDomain(tunnel.CustomDomain)
-		if err != nil {
-			// The envelope has already been validated; keep fail-closed behavior if
-			// a future writer bypasses that validation.
+		policy := frp.ProxyPolicy{
+			Name: frp.CanonicalProxyNameForType(device.DeviceID, tunnel.Type, tunnel.ChannelID),
+			Type: tunnel.Type, Enabled: tunnel.Enabled,
+		}
+		switch tunnel.Type {
+		case "http":
+			entry, err := endpoint.ParseCustomDomain(tunnel.CustomDomain)
+			if err != nil {
+				// The envelope has already been validated; keep fail-closed behavior if
+				// a future writer bypasses that validation.
+				continue
+			}
+			domain := entry.Host
+			if aliasAdditional {
+				domain = routingCustomDomain(tunnel, envelope.VhostHTTPPort)
+			}
+			policy.CustomDomains = []string{domain}
+		case "tcp":
+			if tunnel.RemotePort == nil {
+				continue
+			}
+			policy.RemotePort = *tunnel.RemotePort
+		default:
 			continue
 		}
-		domain := entry.Host
-		if aliasAdditional {
-			domain = routingCustomDomain(tunnel, envelope.VhostHTTPPort)
-		}
-		proxies = append(proxies, frp.ProxyPolicy{
-			Name: frp.CanonicalProxyName(device.DeviceID, tunnel.ChannelID), Type: "http",
-			CustomDomains: []string{domain}, Enabled: tunnel.Enabled,
-		})
+		proxies = append(proxies, policy)
 	}
 	quota := len(proxies)
 	if quota < 1 {

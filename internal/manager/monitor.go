@@ -20,6 +20,7 @@ import (
 
 const (
 	externalProbeSource       = "manager_external_http"
+	externalTCPProbeSource    = "manager_external_tcp"
 	externalProbeTimeout      = 5 * time.Second
 	externalProbeBodyLimit    = 8 << 10
 	externalProbeMaxRedirects = 3
@@ -80,6 +81,7 @@ type deviceProxyResult struct {
 	deviceID string
 	proxies  []frp.ProxyStatus
 	err      error
+	byType   map[string]error
 }
 
 // Monitor reads each device's dedicated frps Admin API concurrently. Failure or
@@ -136,10 +138,10 @@ func (s *Service) Monitor(ctx context.Context) (MonitorResponse, error) {
 			result.StatsError = "device was not found; traffic statistics unavailable"
 		case !statsRequested:
 			result.StatsError = "dedicated frps instance was not found; traffic statistics unavailable"
-		case stats.err != nil:
-			result.StatsError = externalEvidenceError(stats.err)
+		case stats.byType[item.Type] != nil:
+			result.StatsError = externalEvidenceError(stats.byType[item.Type])
 		default:
-			canonical := frp.CanonicalProxyName(item.DeviceID, item.ChannelID)
+			canonical := frp.CanonicalProxyNameForType(item.DeviceID, item.Type, item.ChannelID)
 			epoch := device.RevocationEpoch
 			if epoch < 1 {
 				epoch = 1
@@ -175,18 +177,23 @@ func (s *Service) Monitor(ctx context.Context) (MonitorResponse, error) {
 }
 
 func (s *Service) readDeviceProxies(ctx context.Context, device protocol.Device, adminPort int) deviceProxyResult {
-	result := deviceProxyResult{deviceID: device.DeviceID}
+	result := deviceProxyResult{deviceID: device.DeviceID, byType: make(map[string]error)}
 	admin, err := frp.NewAdminClient(frp.AdminConfig{
 		Address: "127.0.0.1", Port: adminPort, Username: "yunqiao",
 		Password: s.derivedSecret("frps-admin-v1", device.DeviceID), Timeout: 2 * time.Second,
 	})
 	if err != nil {
 		result.err = fmt.Errorf("configure dedicated frps Admin statistics: %w", err)
+		result.byType["http"], result.byType["tcp"] = result.err, result.err
 		return result
 	}
-	result.proxies, result.err = admin.Proxies(ctx, "http")
-	if result.err != nil {
-		result.err = fmt.Errorf("read dedicated frps Admin statistics: %w", result.err)
+	for _, proxyType := range []string{"http", "tcp"} {
+		proxies, err := admin.Proxies(ctx, proxyType)
+		if err != nil {
+			result.byType[proxyType] = fmt.Errorf("read dedicated frps %s statistics: %w", proxyType, err)
+			continue
+		}
+		result.proxies = append(result.proxies, proxies...)
 	}
 	return result
 }
@@ -263,16 +270,46 @@ func (s *Service) VerifyTunnel(ctx context.Context, channelID string) (ExternalP
 
 func (s *Service) verifyChannel(ctx context.Context, channel channels.Channel) ExternalProbe {
 	generation := s.nextProbeGeneration(channel.ChannelID)
-	probe := ExternalProbe{Source: externalProbeSource}
-	publicURL, err := s.publicTunnelURL(channel)
-	if err != nil {
-		probe.Error = externalEvidenceError(err)
-		probe.CheckedAt = time.Now().UTC()
+	probe := ExternalProbe{}
+	if channel.Type == "tcp" {
+		address, err := s.publicTunnelAddress(channel)
+		if err != nil {
+			probe.Source = externalTCPProbeSource
+			probe.Error = externalEvidenceError(err)
+			probe.CheckedAt = time.Now().UTC()
+		} else {
+			probe = probeExternalTCP(ctx, address)
+		}
 	} else {
-		probe = probeExternalHTTP(ctx, s.externalClient, publicURL)
+		probe.Source = externalProbeSource
+		publicURL, err := s.publicTunnelURL(channel)
+		if err != nil {
+			probe.Error = externalEvidenceError(err)
+			probe.CheckedAt = time.Now().UTC()
+		} else {
+			probe = probeExternalHTTP(ctx, s.externalClient, publicURL)
+		}
 	}
 	s.storeExternalProbe(channel.ChannelID, probe, generation)
 	return probe
+}
+
+func (s *Service) publicTunnelAddress(channel channels.Channel) (string, error) {
+	if channel.Type != "tcp" || channel.RemotePort == nil {
+		return "", fmt.Errorf("TCP channel has no remote port")
+	}
+	device, exists := s.control.DeviceByID(channel.DeviceID)
+	if !exists {
+		return "", fmt.Errorf("channel device was not found")
+	}
+	if *channel.RemotePort < device.RelayInstance.RemotePortRange.Start || *channel.RemotePort > device.RelayInstance.RemotePortRange.End {
+		return "", fmt.Errorf("channel remote port is outside the device pool")
+	}
+	host := strings.TrimSpace(s.config.RelayAddr)
+	if host == "" {
+		return "", fmt.Errorf("relay public address is not configured")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(*channel.RemotePort)), nil
 }
 
 func (s *Service) publicTunnelURL(channel channels.Channel) (string, error) {
@@ -292,6 +329,27 @@ func (s *Service) publicTunnelURL(channel channels.Channel) (string, error) {
 		return "", fmt.Errorf("channel public port is invalid")
 	}
 	return "http://" + net.JoinHostPort(entry.Host, strconv.Itoa(port)) + "/", nil
+}
+
+func probeExternalTCP(ctx context.Context, address string) (probe ExternalProbe) {
+	started := time.Now()
+	probe = ExternalProbe{Source: externalTCPProbeSource, URL: "tcp://" + address}
+	defer func() {
+		probe.LatencyMS = time.Since(started).Milliseconds()
+		probe.CheckedAt = time.Now().UTC()
+	}()
+	dialer := &net.Dialer{Timeout: externalProbeTimeout}
+	connection, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		probe.Error = externalEvidenceError(err)
+		return probe
+	}
+	probe.Reachable = true
+	if err := connection.Close(); err != nil {
+		probe.Reachable = false
+		probe.Error = externalEvidenceError(fmt.Errorf("close TCP verification connection: %w", err))
+	}
+	return probe
 }
 
 func newExternalProbeClient() *http.Client {

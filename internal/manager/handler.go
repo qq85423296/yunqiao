@@ -206,48 +206,43 @@ func (s *Service) handleTunnels(w http.ResponseWriter, r *http.Request, adminHas
 			writeManagerError(w, err)
 			return
 		}
-		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"tunnels": s.tunnelViews(items)})
+		page, nextCursor, err := paginateTunnels(items, r)
+		if err != nil {
+			writeManagerError(w, err)
+			return
+		}
+		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"tunnels": s.tunnelViews(page), "next_cursor": nextCursor})
 	case http.MethodPost:
-		var input channels.Channel
+		var input tunnelWriteInput
 		if !decodeManagerJSON(w, r, &input) {
 			return
 		}
-		device, exists := s.control.DeviceByID(input.DeviceID)
-		if !exists || device.Status != "active" || device.StartDisabled || device.ControlRevoked {
-			writeManagerJSON(w, http.StatusConflict, errorBody("device_unavailable", "设备已撤销、已停用或不存在，请选择在线且未撤销的设备"))
-			return
-		}
-		input.ChannelID = "ch_" + randomManagerID(12)
-		input.Type = "http"
-		input.Enabled = true
-		desired, err := s.channels.List(input.DeviceID)
+		operationID, err := tunnelOperationID(r, input.OperationID)
 		if err != nil {
 			writeManagerError(w, err)
 			return
 		}
-		if err := s.validateDesiredVhost(input.DeviceID, append(desired, input)); err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		change, err := s.channels.Create(input)
+		expectedRevision, err := tunnelExpectedRevision(r, input.ExpectedRevision)
 		if err != nil {
 			writeManagerError(w, err)
 			return
 		}
-		var created channels.Channel
-		for _, item := range change.Channels {
-			if item.ChannelID == input.ChannelID {
-				created = item
-			}
+		input.Channel.ChannelID = channelIDForOperation(operationID)
+		input.Channel.Enabled = true
+		if strings.TrimSpace(input.Channel.Type) == "" {
+			input.Channel.Type = "http"
 		}
-		envelope, err := s.BuildConfig(input.DeviceID)
+		change, err := s.applyChannelCommand(channels.Command{
+			Action: channels.MutationCreate, Channel: input.Channel,
+			OperationID: operationID, ExpectedRevision: expectedRevision,
+		})
 		if err != nil {
 			writeManagerError(w, err)
 			return
 		}
-		s.RequestReconcile()
+		created, _ := channelFromChange(change, input.Channel.ChannelID)
 		writeManagerJSON(w, http.StatusCreated, map[string]interface{}{
-			"channel": created, "revision": envelope.Revision,
+			"channel": created, "revision": change.Revision, "operation_id": change.OperationID,
 			"observed_revision": 0, "external_access": "unverified",
 		})
 	default:
@@ -270,18 +265,21 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 	if len(parts) == 2 {
 		action = parts[1]
 	}
-	var change channels.Change
-	var err error
-	deviceID := ""
 	var existing channels.Channel
+	found := false
 	for _, item := range s.mustChannels() {
 		if item.ChannelID == channelID {
-			deviceID = item.DeviceID
 			existing = item
+			found = true
+			break
 		}
 	}
-	if deviceID == "" {
+	if !found {
 		writeManagerJSON(w, http.StatusNotFound, errorBody("not_found", "channel was not found"))
+		return
+	}
+	if r.Method == http.MethodGet && action == "" {
+		writeManagerJSON(w, http.StatusOK, map[string]interface{}{"channel": s.tunnelViews([]channels.Channel{existing})[0]})
 		return
 	}
 	if r.Method == http.MethodPost && action == "verify" {
@@ -289,67 +287,84 @@ func (s *Service) handleTunnelAction(w http.ResponseWriter, r *http.Request, adm
 		writeManagerJSON(w, http.StatusOK, probe)
 		return
 	}
-	if r.Method == http.MethodPost && action == "enable" {
-		desired := append([]channels.Channel(nil), s.mustChannels()...)
-		for index := range desired {
-			if desired[index].ChannelID == channelID {
-				desired[index].Enabled = true
-			}
-		}
-		if err := s.validateDesiredVhost(deviceID, desired); err != nil {
-			writeManagerError(w, err)
-			return
-		}
-	}
+
+	command := channels.Command{Channel: channels.Channel{ChannelID: channelID}}
+	operationBody := ""
+	var expectedBody *uint64
 	switch {
-	case r.Method == http.MethodPut && action == "":
-		var input channels.Channel
-		if !decodeManagerJSON(w, r, &input) {
-			return
-		}
-		input.ChannelID = existing.ChannelID
-		input.DeviceID = existing.DeviceID
-		input.Type = "http"
-		input.Enabled = existing.Enabled
-		input.CreatedAt = existing.CreatedAt
-		desired := append([]channels.Channel(nil), s.mustChannels()...)
-		for index := range desired {
-			if desired[index].ChannelID == channelID {
-				desired[index] = input
+	case (r.Method == http.MethodPut || r.Method == http.MethodPatch) && action == "":
+		command.Action = channels.MutationUpdate
+		if r.Method == http.MethodPut {
+			var input tunnelWriteInput
+			if !decodeManagerJSON(w, r, &input) {
+				return
 			}
+			input.Channel.ChannelID = existing.ChannelID
+			input.Channel.DeviceID = existing.DeviceID
+			input.Channel.Type = existing.Type
+			input.Channel.Enabled = existing.Enabled
+			input.Channel.CreatedAt = existing.CreatedAt
+			if existing.Type == "tcp" && input.Channel.RemotePort == nil {
+				input.Channel.RemotePort = existing.RemotePort
+			}
+			command.Channel = input.Channel
+			operationBody = input.OperationID
+			expectedBody = input.ExpectedRevision
+		} else {
+			var input tunnelPatchInput
+			if !decodeManagerJSON(w, r, &input) {
+				return
+			}
+			merged, err := mergeTunnelPatch(existing, input)
+			if err != nil {
+				writeManagerError(w, err)
+				return
+			}
+			command.Channel = merged
+			operationBody = input.OperationID
+			expectedBody = input.ExpectedRevision
 		}
-		if err := s.validateDesiredVhost(deviceID, desired); err != nil {
-			writeManagerError(w, err)
-			return
-		}
-		change, err = s.channels.Update(input)
 	case r.Method == http.MethodDelete && action == "":
-		change, err = s.channels.Delete(channelID)
+		command.Action = channels.MutationDelete
 	case r.Method == http.MethodPost && action == "enable":
-		change, err = s.channels.Enable(channelID)
+		command.Action = channels.MutationEnable
 	case r.Method == http.MethodPost && action == "disable":
-		change, err = s.channels.Disable(channelID)
+		command.Action = channels.MutationDisable
 	default:
-		writeManagerJSON(w, http.StatusMethodNotAllowed, errorBody("method_not_allowed", "use PUT, DELETE, POST enable or POST disable"))
+		w.Header().Set("Allow", "GET, PUT, PATCH, DELETE, POST")
+		writeManagerJSON(w, http.StatusMethodNotAllowed, errorBody("method_not_allowed", "use GET, PUT, PATCH, DELETE, POST enable, disable or verify"))
 		return
 	}
+	operationID, err := tunnelOperationID(r, operationBody)
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	if (r.Method == http.MethodPut || r.Method == http.MethodDelete) && action == "" {
-		s.clearExternalProbe(channelID)
-	}
-	if r.Method == http.MethodPost && action == "disable" {
-		s.clearExternalProbe(channelID)
-	}
-	envelope, err := s.BuildConfig(deviceID)
+	expectedRevision, err := tunnelExpectedRevision(r, expectedBody)
 	if err != nil {
 		writeManagerError(w, err)
 		return
 	}
-	s.RequestReconcile()
-	writeManagerJSON(w, http.StatusOK, map[string]interface{}{"channels": change.Channels, "revision": envelope.Revision})
+	command.OperationID = operationID
+	command.ExpectedRevision = expectedRevision
+	change, err := s.applyChannelCommand(command)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	if (r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete) && action == "" {
+		s.clearExternalProbe(channelID)
+	}
+	if command.Action == channels.MutationDisable {
+		s.clearExternalProbe(channelID)
+	}
+	response := map[string]interface{}{
+		"channels": change.Channels, "revision": change.Revision, "operation_id": change.OperationID,
+	}
+	if channel, exists := channelFromChange(change, channelID); exists {
+		response["channel"] = channel
+	}
+	writeManagerJSON(w, http.StatusOK, response)
 }
 
 func (s *Service) handleDeviceRoute(w http.ResponseWriter, r *http.Request, adminHash [32]byte) {
@@ -780,6 +795,20 @@ func writeManagerError(w http.ResponseWriter, err error) {
 		switch {
 		case errors.Is(err, channels.ErrNotFound):
 			status, code, message = http.StatusNotFound, "not_found", "record was not found"
+		case errors.Is(err, channels.ErrUnsupportedChannelType):
+			status, code, message = http.StatusBadRequest, "unsupported_channel_type", err.Error()
+		case errors.Is(err, channels.ErrPortOutOfRange):
+			status, code, message = http.StatusBadRequest, "port_out_of_range", err.Error()
+		case errors.Is(err, channels.ErrPortConflict):
+			status, code, message = http.StatusConflict, "port_conflict", "remote port is already allocated"
+		case errors.Is(err, channels.ErrPortPoolExhausted):
+			status, code, message = http.StatusConflict, "port_pool_exhausted", "no remote port is available in this device pool"
+		case errors.Is(err, channels.ErrPortRangeRequired):
+			status, code, message = http.StatusBadRequest, "port_range_required", err.Error()
+		case errors.Is(err, channels.ErrPortLeaseState):
+			status, code, message = http.StatusConflict, "port_lease_state", err.Error()
+		case errors.Is(err, channels.ErrOperationConflict):
+			status, code, message = http.StatusConflict, "operation_conflict", "operation ID already exists with different content"
 		case errors.Is(err, channels.ErrInvalidInput):
 			status, code, message = http.StatusBadRequest, "invalid_input", err.Error()
 		case errors.Is(err, channels.ErrDomainConflict):

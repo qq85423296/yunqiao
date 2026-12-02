@@ -47,13 +47,13 @@ func (s *Service) recordRelayEvidence(taskID, channelID string) error {
 	defer cancel()
 	observedAt := time.Now().UTC()
 	wireName := frp.WireProxyName(device.DeviceID, device.RelayInstance.RelayInstanceID,
-		envelope.DataPlane.CredentialEpoch, frp.CanonicalProxyName(device.DeviceID, channel.ChannelID))
+		envelope.DataPlane.CredentialEpoch, frp.CanonicalProxyNameForType(device.DeviceID, channel.Type, channel.ChannelID))
 	stage3 := syncmodel.Check{
 		Stage: 3, Observer: "relay:" + device.RelayInstance.RelayInstanceID,
 		Source: "frps_admin", ObservedAt: observedAt, Status: "pass",
 		Evidence: map[string]string{"wire_proxy_name": wireName},
 	}
-	proxy, err := admin.Proxy(ctx, "http", wireName)
+	proxy, err := admin.Proxy(ctx, channel.Type, wireName)
 	if err != nil {
 		stage3.Status = "fail"
 		stage3.ErrorCode = "frps_proxy_not_registered"
@@ -75,7 +75,12 @@ func (s *Service) recordRelayEvidence(taskID, channelID string) error {
 			"credential_epoch": strconv.FormatUint(envelope.DataPlane.CredentialEpoch, 10),
 		},
 	}
-	for _, port := range []int{device.RelayInstance.BindPort, envelope.VhostHTTPPort} {
+	listenerPorts := []int{device.RelayInstance.BindPort, envelope.VhostHTTPPort}
+	if channel.Type == "tcp" && channel.RemotePort != nil {
+		listenerPorts = append(listenerPorts, *channel.RemotePort)
+		stage4.Evidence["remote_port"] = strconv.Itoa(*channel.RemotePort)
+	}
+	for _, port := range listenerPorts {
 		connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 500*time.Millisecond)
 		if err != nil {
 			stage4.Status = "fail"
