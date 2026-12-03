@@ -71,6 +71,90 @@ func gateTestEcho(t *testing.T) (*net.TCPListener, *atomic.Int64) {
 	t.Cleanup(func() { l.Close(); <-done; wg.Wait() })
 	return l, count
 }
+
+// gateRecordingTarget preserves the exact bytes of every accepted connection.
+// Closing the listener and waiting for acceptDone before handlers.Wait prevents
+// a late Add from racing the completion barrier. byteRead is a coalesced signal
+// used to require real forwarded data before a test starts revocation.
+type gateRecordingTarget struct {
+	listener   *net.TCPListener
+	byteRead   chan struct{}
+	acceptDone chan struct{}
+	handlers   sync.WaitGroup
+	mu         sync.Mutex
+	streams    [][]byte
+	closeOnce  sync.Once
+}
+
+func gateTestRecordingTarget(t *testing.T) *gateRecordingTarget {
+	t.Helper()
+	r := &gateRecordingTarget{listener: gateTestListener(t), byteRead: make(chan struct{}, 1), acceptDone: make(chan struct{})}
+	go func() {
+		defer close(r.acceptDone)
+		for {
+			conn, err := r.listener.AcceptTCP()
+			if err != nil {
+				return
+			}
+			r.handlers.Add(1)
+			go func() {
+				defer r.handlers.Done()
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				var stream []byte
+				defer func() {
+					r.mu.Lock()
+					r.streams = append(r.streams, append([]byte(nil), stream...))
+					r.mu.Unlock()
+				}()
+				buf := make([]byte, 4096)
+				echo := true
+				for {
+					n, readErr := conn.Read(buf)
+					if n > 0 {
+						stream = append(stream, buf[:n]...)
+						select {
+						case r.byteRead <- struct{}{}:
+						default:
+						}
+						if echo {
+							if _, writeErr := conn.Write(buf[:n]); writeErr != nil {
+								// Echo is only the positive-path service. An echo failure must
+								// not truncate the read-side evidence or hide queued post bytes.
+								echo = false
+							}
+						}
+					}
+					if readErr != nil {
+						if ne, ok := readErr.(net.Error); ok && ne.Timeout() {
+							// A deadline is not a clean EOF/RST completion barrier.
+							t.Errorf("recording target read reached deadline: %v", readErr)
+						}
+						return
+					}
+				}
+			}()
+		}
+	}()
+	t.Cleanup(r.closeAndWait)
+	return r
+}
+
+func (r *gateRecordingTarget) closeAndWait() {
+	r.closeOnce.Do(func() { _ = r.listener.Close() })
+	<-r.acceptDone
+	r.handlers.Wait()
+}
+
+func (r *gateRecordingTarget) snapshot() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]byte, len(r.streams))
+	for i, stream := range r.streams {
+		out[i] = append([]byte(nil), stream...)
+	}
+	return out
+}
 func gateTestStart(t *testing.T, b Binding, d time.Duration) *Gate {
 	t.Helper()
 	g, err := NewGate(b, GateOptions{ListenAddress: gateTestAddress(t)})
@@ -344,25 +428,142 @@ func TestGateBindingAndEpochRejects(t *testing.T) {
 		}
 	}
 }
+func TestGateRevokeTargetReadCountBarrier(t *testing.T) {
+	target := gateTestListener(t)
+	var count atomic.Int64
+	readReturned := make(chan int, 1)
+	allowCount := make(chan struct{})
+	targetDone := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(allowCount) }) }
+	t.Cleanup(func() {
+		release()
+		_ = target.Close()
+		select {
+		case <-targetDone:
+		case <-time.After(2 * time.Second):
+			t.Error("diagnostic target did not exit")
+		}
+	})
+	go func() {
+		defer close(targetDone)
+		conn, err := target.AcceptTCP()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var buf [1]byte
+		n, err := conn.Read(buf[:])
+		if n > 0 {
+			// Prove that the target Read has completed while its Count has not.
+			readReturned <- n
+			<-allowCount
+			count.Add(int64(n))
+		}
+		_ = err
+	}()
+	g := gateTestStart(t, gateTestBinding(target), time.Second)
+	conn := gateTestDial(t, g)
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("d")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case n := <-readReturned:
+		if n != 1 {
+			t.Fatalf("target read %d bytes, want 1", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("target did not return from Read")
+	}
+	if got := count.Load(); got != 0 {
+		t.Fatalf("Count ran before diagnostic barrier: %d", got)
+	}
+	if err := g.Revoke(gateTestBinding(target)); err != nil {
+		t.Fatal(err)
+	}
+	gateTestDone(t, g)
+	atReturn := count.Load()
+	if atReturn != 0 {
+		t.Fatalf("Count changed before barrier release: %d", atReturn)
+	}
+	// This increase after Revoke is the exact false-positive mechanism: the byte
+	// was read before Revoke, while only the external target's Count was delayed.
+	release()
+	select {
+	case <-targetDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("target did not finish after barrier release")
+	}
+	if got := count.Load(); got <= atReturn {
+		t.Fatalf("diagnostic did not prove delayed Count: before=%d after=%d", atReturn, got)
+	}
+}
+
 func TestGateConcurrentAcceptRenewRevoke(t *testing.T) {
-	l, count := gateTestEcho(t)
-	b := gateTestBinding(l)
+	target := gateTestRecordingTarget(t)
+	b := gateTestBinding(target.listener)
 	g := gateTestStart(t, b, time.Second)
+
+	// Keep a real, already round-tripped connection across Revoke. Its post-write
+	// proves that an established stream cannot forward data produced after return.
+	positive := gateTestDial(t, g)
+	gateTestRoundTrip(t, positive, []byte("before"))
+	select {
+	case <-target.byteRead: // Do not confuse the positive control with load traffic.
+	case <-time.After(2 * time.Second):
+		t.Fatal("positive control did not reach target")
+	}
+
+	type preWrite struct {
+		marker  string
+		started time.Time
+	}
+	var eventMu sync.Mutex
+	var preWrites []preWrite
+	var stopPre atomic.Bool
+	var postCalls atomic.Int64
 	var wg sync.WaitGroup
 	begin := make(chan struct{})
-	for i := 0; i < 24; i++ {
+	post := make(chan struct{})
+	var postOnce sync.Once
+	releasePost := func() { postOnce.Do(func() { close(post) }) }
+	t.Cleanup(func() { releasePost(); wg.Wait() })
+	preDone := make([]chan struct{}, 24)
+	for worker := 0; worker < 24; worker++ {
+		preDone[worker] = make(chan struct{})
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			<-begin
-			for j := 0; j < 6; j++ {
-				c, err := net.DialTimeout("tcp", g.Addr(), 100*time.Millisecond)
-				if err == nil {
-					c.SetDeadline(time.Now().Add(100 * time.Millisecond))
-					c.Write([]byte("x"))
-					io.CopyN(io.Discard, c, 1)
-					c.Close()
+			held := make([]net.Conn, 0, 6)
+			for iteration := 0; iteration < 6; iteration++ {
+				conn, err := net.DialTimeout("tcp", g.Addr(), 100*time.Millisecond)
+				if err != nil {
+					continue
 				}
+				held = append(held, conn)
+				if !stopPre.Load() {
+					marker := fmt.Sprintf("pre-%d-%d", worker, iteration) // lowercase/digits only: never Z
+					eventMu.Lock()
+					preWrites = append(preWrites, preWrite{marker: marker, started: time.Now()})
+					eventMu.Unlock()
+					_ = conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+					_, _ = conn.Write([]byte(marker))
+					_, _ = io.CopyN(io.Discard, conn, int64(len(marker)))
+				}
+			}
+			close(preDone[worker])
+			<-post
+			for iteration, conn := range held {
+				_ = conn.SetDeadline(time.Now().Add(time.Second))
+				marker := []byte(fmt.Sprintf("Z%d-%d", worker, iteration))
+				postCalls.Add(1)
+				_, _ = conn.Write(marker)
+				_ = conn.Close()
 			}
 		}()
 	}
@@ -371,19 +572,65 @@ func TestGateConcurrentAcceptRenewRevoke(t *testing.T) {
 		defer wg.Done()
 		<-begin
 		for i := 0; i < 50; i++ {
-			g.Renew(b, time.Second)
+			_ = g.Renew(b, time.Second)
 		}
 	}()
 	close(begin)
-	time.Sleep(10 * time.Millisecond)
+	// Require actual concurrent load traffic, not only the positive control or a
+	// collection of empty connections, before starting the revoke race.
+	select {
+	case <-target.byteRead:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent pre-revoke traffic did not reach target")
+	}
+	stopPre.Store(true)
 	if err := g.Revoke(b); err != nil {
 		t.Fatal(err)
 	}
-	atReturn := count.Load()
-	wg.Wait()
+	revokeReturned := time.Now()
 	gateTestDone(t, g)
-	if count.Load() != atReturn {
-		t.Fatal("target received bytes after concurrent revoke completed")
+	for _, done := range preDone {
+		<-done
+	}
+
+	postCalls.Add(1)
+	_, _ = positive.Write([]byte("Z-positive"))
+	_ = positive.Close()
+	releasePost()
+	wg.Wait()
+	target.closeAndWait()
+
+	streams := target.snapshot()
+	foundPositive := false
+	for _, stream := range streams {
+		if bytes.Contains(stream, []byte("before")) {
+			foundPositive = true
+		}
+		// Every explicit post marker starts with Z. Checking one byte catches a
+		// partial leak even when the rest of a marker was lost to connection close.
+		if bytes.IndexByte(stream, 'Z') >= 0 {
+			t.Fatalf("post-revoke payload reached target: %q", stream)
+		}
+	}
+	if !foundPositive {
+		t.Fatal("recording target lost the successful pre-revoke round trip")
+	}
+	if postCalls.Load() < 1 {
+		t.Fatal("no post-revoke write was attempted")
+	}
+	eventMu.Lock()
+	defer eventMu.Unlock()
+	for _, write := range preWrites {
+		if !write.started.After(revokeReturned) {
+			continue
+		}
+		// A racing pre Write that began only after Revoke returned is also a
+		// post-return operation; do not hide it merely because its marker is lowercase.
+		for _, stream := range streams {
+			if bytes.Contains(stream, []byte(write.marker)) {
+				t.Fatalf("write started after Revoke returned reached target: %q in %q", write.marker, stream)
+			}
+		}
 	}
 }
 func TestGateValidationAndPortConflict(t *testing.T) {
