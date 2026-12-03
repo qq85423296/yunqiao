@@ -23,7 +23,7 @@ func newTCPTestService(t *testing.T) (*Service, protocol.ExchangeResponse) {
 	service, err := NewServiceWithDependencies(Config{
 		PublicURL: "http://127.0.0.1:37100", RelayAddr: "127.0.0.1",
 		DBPath: filepath.Join(directory, "manager.db"), DBSecret: controlplane.TestDBSecret,
-		WorkDir: directory, PluginAddr: "127.0.0.1:0", SkipEngineStart: true,
+		WorkDir: directory, PluginAddr: managerTestPluginAddr(t), SkipEngineStart: true,
 		BindPortStart: 37120, VhostPortStart: 37130, AdminPortStart: 37140,
 		FrpcAdminPortStart: 37210, RemotePortStart: 37150, RemoteRangeSize: 10, MaxInstances: 5,
 	}, ServiceDependencies{DisableReconcile: true, SkipInitialRestore: true})

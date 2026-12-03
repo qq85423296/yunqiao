@@ -1,0 +1,353 @@
+package manager
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"yunqiao/internal/privateaccess"
+)
+
+const privateAdmin = "manager-admin"
+
+// privateStore owns independent ledger and vault handles. Its mutex serializes
+// credential creation with HTTP writes; ledger transactions provide durable CAS.
+// A separate lock database excludes other manager processes while credentials are
+// generated or reconciled, without holding a write transaction on the manager DB.
+type privateStore struct {
+	mu        sync.Mutex
+	ledger    *privateaccess.Ledger
+	db        *sql.DB
+	vault     *privateaccess.Vault
+	vaultPath string
+	lockDB    *sql.DB
+	lockConn  *sql.Conn
+	closed    bool
+}
+
+func openPrivateStore(dbPath, workDir string, optionalNow ...func() time.Time) (result *privateStore, returnErr error) {
+	if len(optionalNow) > 1 || len(optionalNow) == 1 && optionalNow[0] == nil {
+		return nil, privateaccess.ErrLedgerInvalid
+	}
+	now := time.Now
+	if len(optionalNow) == 1 {
+		now = optionalNow[0]
+	}
+	root, err := filepath.Abs(workDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	lockDB, lockConn, err := acquirePrivateStoreLock(root)
+	if err != nil {
+		return nil, err
+	}
+	var ledger *privateaccess.Ledger
+	var db *sql.DB
+	var vault *privateaccess.Vault
+	defer func() {
+		if returnErr == nil {
+			return
+		}
+		if vault != nil {
+			_ = vault.Close()
+		}
+		if db != nil {
+			_ = db.Close()
+		}
+		if ledger != nil {
+			_ = ledger.Close()
+		}
+		_, _ = lockConn.ExecContext(context.Background(), "ROLLBACK")
+		_ = lockConn.Close()
+		_ = lockDB.Close()
+	}()
+	ledger, err = privateaccess.OpenLedgerWithClock(dbPath, now)
+	if err != nil {
+		return nil, err
+	}
+	db, err = sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	// All uses of this handle are serialized by privateStore.mu. Keeping one
+	// connection makes its busy timeout deterministic as well.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if _, err = db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return nil, err
+	}
+	vaultPath := filepath.Join(root, "private-vault")
+	vault, err = privateaccess.NewVault(vaultPath)
+	if err != nil {
+		return nil, err
+	}
+	result = &privateStore{ledger: ledger, db: db, vault: vault, vaultPath: vaultPath, lockDB: lockDB, lockConn: lockConn}
+	if err := result.reconcileVault(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// acquirePrivateStoreLock holds an EXCLUSIVE transaction until Close. SQLite
+// releases it after a process crash, unlike a stale pid/lock file. A second
+// manager fails immediately rather than deleting another process's newly
+// generated, not-yet-committed credential during startup reconciliation.
+func acquirePrivateStoreLock(root string) (*sql.DB, *sql.Conn, error) {
+	path := filepath.Join(root, "private-store.lock.db")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := file.Chmod(0600); err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	if _, err = conn.ExecContext(context.Background(), "PRAGMA busy_timeout=0"); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+		return nil, nil, err
+	}
+	if _, err = conn.ExecContext(context.Background(), "BEGIN EXCLUSIVE"); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("private manager store is already active: %w", err)
+	}
+	return db, conn, nil
+}
+
+func (p *privateStore) Close() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	var vaultErr, dbErr, ledgerErr, rollbackErr, lockConnErr, lockDBErr error
+	if p.vault != nil {
+		vaultErr = p.vault.Close()
+	}
+	if p.db != nil {
+		dbErr = p.db.Close()
+	}
+	if p.ledger != nil {
+		ledgerErr = p.ledger.Close()
+	}
+	// Keep the exclusion lock until all credential and database handles are shut.
+	if p.lockConn != nil {
+		_, rollbackErr = p.lockConn.ExecContext(context.Background(), "ROLLBACK")
+		lockConnErr = p.lockConn.Close()
+	}
+	if p.lockDB != nil {
+		lockDBErr = p.lockDB.Close()
+	}
+	return errors.Join(vaultErr, dbErr, ledgerErr, rollbackErr, lockConnErr, lockDBErr)
+}
+
+func privateDigest(v any) string {
+	raw, _ := json.Marshal(v)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *privateStore) prior(op privateaccess.LedgerOperation, now time.Time) (privateaccess.LedgerResult, bool, error) {
+	var raw string
+	err := p.db.QueryRow(`SELECT result FROM private_ledger_operations WHERE actor=? AND interface=? AND target=? AND key=? AND created_at>?`, op.Actor, op.Interface, op.Target, op.Key, now.Add(-24*time.Hour).UnixNano()).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return privateaccess.LedgerResult{}, false, nil
+	}
+	if err != nil {
+		return privateaccess.LedgerResult{}, false, err
+	}
+	var v privateaccess.LedgerResult
+	err = json.Unmarshal([]byte(raw), &v)
+	return v, true, err
+}
+
+func (p *privateStore) hasOperation(op privateaccess.LedgerOperation) (bool, error) {
+	var one int
+	err := p.db.QueryRow(`SELECT 1 FROM private_ledger_operations WHERE actor=? AND interface=? AND target=? AND key=?`, op.Actor, op.Interface, op.Target, op.Key).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// reconcileVault runs only while the process-exclusive store lock is held. It
+// removes complete credentials left between vault publication and ledger commit,
+// plus private temporary files left by a crash. Unknown, damaged, or referenced
+// entries are never deleted; any such inconsistency fails startup closed.
+func (p *privateStore) reconcileVault() error {
+	referenced := make(map[string]struct{})
+	rows, err := p.db.Query(`SELECT secret_ref FROM access_grants`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		name, ok := privateVaultName(ref)
+		if !ok {
+			_ = rows.Close()
+			return errors.New("private vault contains an invalid stored reference")
+		}
+		if _, duplicate := referenced[name]; duplicate {
+			_ = rows.Close()
+			return errors.New("private vault credential is referenced by multiple grants")
+		}
+		referenced[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	root, err := os.OpenRoot(p.vaultPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	entries, readErr := dir.ReadDir(-1)
+	closeErr := dir.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	found := make(map[string]struct{})
+	pendingRemoved := false
+	for _, entry := range entries {
+		name := entry.Name()
+		switch {
+		case privateVaultHex(name):
+			info, err := root.Lstat(name)
+			if err != nil {
+				return err
+			}
+			if !privateVaultRegular(info, 32, true) {
+				return errors.New("private vault contains an unsafe credential entry")
+			}
+			if _, ok := referenced[name]; ok {
+				found[name] = struct{}{}
+				continue
+			}
+			if err := p.vault.Delete("vault:" + name); err != nil {
+				return err
+			}
+		case strings.HasPrefix(name, ".pending-") && privateVaultHex(strings.TrimPrefix(name, ".pending-")):
+			info, err := root.Lstat(name)
+			if err != nil {
+				return err
+			}
+			// A pending file can contain a partial write, hence the size bound.
+			if !privateVaultRegular(info, 32, false) {
+				return errors.New("private vault contains an unsafe pending entry")
+			}
+			if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			pendingRemoved = true
+		default:
+			return errors.New("private vault contains an unknown entry")
+		}
+	}
+	for name := range referenced {
+		if _, ok := found[name]; !ok {
+			return errors.New("private vault is missing a referenced credential")
+		}
+	}
+	if pendingRemoved {
+		dir, err := root.Open(".")
+		if err != nil {
+			return err
+		}
+		syncErr := dir.Sync()
+		closeErr := dir.Close()
+		if syncErr != nil {
+			return syncErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func privateVaultRegular(info os.FileInfo, maxSize int64, exact bool) bool {
+	if info == nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || info.Size() < 0 || info.Size() > maxSize {
+		return false
+	}
+	return !exact || info.Size() == maxSize
+}
+
+func privateVaultName(ref string) (string, bool) {
+	name := strings.TrimPrefix(ref, "vault:")
+	return name, strings.HasPrefix(ref, "vault:") && privateVaultHex(name)
+}
+
+func privateVaultHex(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for _, c := range name {
+		if !((c >= '0' && c <= '9') || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// discardSecretIfOrphan never deletes a reference that made it into a committed
+// grant, including when the result of a database COMMIT was ambiguous.
+func (p *privateStore) discardSecretIfOrphan(ref string) error {
+	if _, ok := privateVaultName(ref); !ok {
+		return privateaccess.ErrInvalidVaultRef
+	}
+	var count int
+	if err := p.db.QueryRow(`SELECT count(*) FROM access_grants WHERE secret_ref=?`, ref).Scan(&count); err != nil {
+		return err
+	}
+	if count != 0 {
+		return nil
+	}
+	return p.vault.Delete(ref)
+}

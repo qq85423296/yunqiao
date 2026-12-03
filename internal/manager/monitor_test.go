@@ -389,7 +389,7 @@ func newMonitorTestEnvironment(t *testing.T, adminHandler, publicHandler http.Ha
 	service, err := NewServiceWithDependencies(Config{
 		Addr: managerAddress, PublicURL: "http://" + managerAddress, RelayAddr: "127.0.0.1",
 		DBPath: filepath.Join(directory, "manager.db"), DBSecret: controlplane.TestDBSecret,
-		WorkDir: directory, PluginAddr: "127.0.0.1:0", SkipEngineStart: true,
+		WorkDir: directory, PluginAddr: managerTestPluginAddr(t), SkipEngineStart: true,
 		BindPortStart: unusedPort(), VhostPortStart: publicPort, AdminPortStart: adminPort,
 		FrpcAdminPortStart: unusedPort(), RemotePortStart: unusedPort(), RemoteRangeSize: 1, MaxInstances: 1,
 	}, ServiceDependencies{

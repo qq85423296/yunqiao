@@ -16,7 +16,7 @@ func TestImportHTTPDraftAndPublish(t *testing.T) {
 	config := Config{
 		PublicURL: "http://127.0.0.1:37100", RelayAddr: "127.0.0.1",
 		DBPath: filepath.Join(dir, "manager.db"), DBSecret: controlplane.TestDBSecret,
-		WorkDir: dir, PluginAddr: "127.0.0.1:0", SkipEngineStart: true,
+		WorkDir: dir, PluginAddr: managerTestPluginAddr(t), SkipEngineStart: true,
 		BindPortStart: 37120, VhostPortStart: 37130, AdminPortStart: 37140, FrpcAdminPortStart: 37210,
 		RemotePortStart: 37150, RemoteRangeSize: 10, MaxInstances: 5,
 	}

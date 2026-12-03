@@ -58,6 +58,7 @@ type ServiceDependencies struct {
 // the same-host server plugin. It owns the loopback plugin HTTP server, not the
 // public manager HTTP server (which is owned by cmd/yunqiao-manager).
 type Service struct {
+	private    *privateStore
 	config     Config
 	control    *controlplane.Service
 	channels   *channels.Store
@@ -167,6 +168,20 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 		}
 	}()
 
+	now := dependencies.Now
+	if now == nil {
+		now = control.Now
+	}
+	private, err := openPrivateStore(config.DBPath, config.WorkDir, now)
+	if err != nil {
+		return nil, fmt.Errorf("open private ledger: %w", err)
+	}
+	defer func() {
+		if returnErr != nil {
+			_ = private.Close()
+		}
+	}()
+
 	supervisor := dependencies.Supervisor
 	if supervisor == nil {
 		if config.SkipEngineStart {
@@ -223,10 +238,6 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 		}
 		version, sha256 = metadata.Version, metadata.SHA256
 	}
-	now := dependencies.Now
-	if now == nil {
-		now = control.Now
-	}
 	interval := dependencies.ReconcileInterval
 	if interval <= 0 {
 		interval = 1500 * time.Millisecond
@@ -237,7 +248,7 @@ func NewServiceWithDependencies(config Config, dependencies ServiceDependencies)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &Service{
-		config: config, control: control, channels: store,
+		config: config, control: control, channels: store, private: private,
 		supervisor: supervisor, plugin: plugin, now: now,
 		pluginServer: pluginServer, pluginAddr: pluginAddr,
 		frpVersion: version, frpSHA256: sha256,
@@ -629,6 +640,9 @@ func (s *Service) Close(ctx context.Context) error {
 		}
 		if err := s.stopAllPublicListeners(); err != nil {
 			errs = append(errs, fmt.Errorf("stop public listeners: %w", err))
+		}
+		if err := s.private.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close private store: %w", err))
 		}
 		if err := s.channels.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close channel store: %w", err))

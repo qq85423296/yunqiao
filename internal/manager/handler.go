@@ -128,6 +128,8 @@ func (s *Service) Handler(adminToken string) http.Handler {
 				return
 			}
 			writeManagerJSON(w, http.StatusOK, map[string]interface{}{"templates": apps.Templates()})
+		case path == "/api/v1/private-services" || strings.HasPrefix(path, "/api/v1/private-services/") || path == "/api/v1/access-grants" || strings.HasPrefix(path, "/api/v1/access-grants/") || path == "/api/v1/private-experimental-endpoints":
+			s.handlePrivate(w, r, adminHash)
 		case path == "/api/v1/tunnels":
 			s.handleTunnels(w, r, adminHash)
 		case path == "/api/v1/apps":
