@@ -59,7 +59,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/privateaccess -v
 ## 协议观察、失败发现与最小适配
 
 1. 首次 Login 实际字段包含 `arch/client_address/client_spec/hostname/metas/os/pool_count/privilege_key/timestamp/user/version`，未出现 run_id。metadata 可见 `credential/identity/role`，user 为字符串。最初按 Login 建立 run_id 映射导致 NewProxy 关联失败，退出 1；已修为在 NewProxy.user 中再次核验 metadata credential、role、user 和精确代理名。
-2. NewProxy 实际顶层字段为 `proxy_name/proxy_type/sk/user`，嵌套 user 的字段为 `metas/run_id/user`；run_id 非空。顶层 sk 只记录字段名，不保留值。先看到 provider Login，再看到其 NewProxy；不同进程间顺序不固定，不能硬编码 a 在 b 前。
+2. NewProxy 实际顶层字段为 `allow_users/proxy_name/proxy_type/sk/user`（已按当前夹具字段名列表回读校正），嵌套 user 的字段为 `metas/run_id/user`；run_id 非空。顶层 sk 只记录字段名，不保留值。先看到 provider Login，再看到其 NewProxy；不同进程间顺序不固定，不能硬编码 a 在 b 前。
 3. visitor-only frpc 可正确 Login，不触发 NewProxy。注册代理的 visitor 则触发 NewProxy 并遭拒绝。插件配置仅订阅 Login/NewProxy，本报告不声称抓取其他所有可用事件；也没有观察或实现 NewVisitor 回调。
 4. provider 和 visitor 使用不同 user 时，仅提供正确 secretKey 尚不足以成功：首次 STCP 挑战返回失败、目标 0 字节；显式加每 grant 对应 visitor 的 allowUsers 后两路成功。错 secret 与跨 visitor 是不同负测；错 secret 是原生签名检查的行为证据，不保留签名秘密或签名值。
 5. 独立静态复核指出原生 RegisterVisitorConn 可绕开 Login；已用纯 Python 原生帧补实测。请求/响应类型为 `o/1`（Login）与 `v/3`（NewVisitorConn），采用一字节类型 + 8 字节有符号大端长度 + JSON；接收长度必须大于 0 且不超过 10240；签名为小写十六进制 `MD5(secretKey + 十进制 timestamp)`。先取得正确 visitor-a run_id 后，同一帧编码成功回显随机 128 字节；再独立连接、省略 run_id、保留正确签名和路由名，得到原生 error 响应且目标 0 字节。provider user 非空、allowUsers 专属 visitor 是这里成立的必要配置，metadata Login 不是完整 visitor 授权边界。静态来源：[v0.72.0 消息定义](https://github.com/fatedier/frp/blob/v0.72.0/pkg/msg/msg.go#L163)、[签名算法](https://github.com/fatedier/frp/blob/v0.72.0/pkg/util/util/util.go#L50)；线格式也由[锁定 golib v0.8.2 的封包实现](https://github.com/fatedier/golib/blob/v0.8.2/msg/json/pack.go#L50)静态确认，并由正对照实测验证。
