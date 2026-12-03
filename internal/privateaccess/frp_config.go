@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const PrivatePurpose = "private-access"
@@ -59,6 +62,79 @@ func ProviderUser(device string) string  { return "provider_" + device }
 func VisitorUser(client string) string   { return "visitor_" + client }
 func GrantProxyName(grant string) string { return "grant_" + grant + "_s" }
 
+func privateBindAddress(value string) bool {
+	ip := net.ParseIP(value)
+	return ip != nil && (ip.IsUnspecified() || ip.IsLoopback() || ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast())
+}
+
+func privateClientEndpoint(value string) bool {
+	ip := net.ParseIP(value)
+	if ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsGlobalUnicast()
+}
+
+func privateSafeText(value string, maximum int) bool {
+	if value == "" || utf8.RuneCountInString(value) > maximum || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func privateTLSPath(value string) bool {
+	return privateSafeText(value, 4096) && filepath.IsAbs(value) && !strings.ContainsAny(value, "\"'")
+}
+
+// PrivateFRPSTLSConfig enables explicit server-side data-plane TLS. The key is
+// referenced by path; its contents never enter the rendered configuration.
+type PrivateFRPSTLSConfig struct {
+	Enabled  bool
+	CertFile string
+	KeyFile  string
+}
+
+func validatePrivateFRPSTLS(c PrivateFRPSTLSConfig) error {
+	if !c.Enabled {
+		if c.CertFile != "" || c.KeyFile != "" {
+			return errors.New("disabled private frps TLS must not carry certificate paths")
+		}
+		return nil
+	}
+	if !privateTLSPath(c.CertFile) || !privateTLSPath(c.KeyFile) {
+		return errors.New("private frps TLS requires safe absolute certificate and key paths")
+	}
+	return nil
+}
+
+// PrivateFRPCTLSConfig makes server identity and trust explicit. When enabled,
+// ServerName and CAFile are mandatory; no implicit system-root or skip-verification
+// mode is rendered. A zero loopback config retains frp's automatic TLS default,
+// but does not claim CA-backed server identity verification.
+type PrivateFRPCTLSConfig struct {
+	Enabled    bool
+	ServerName string
+	CAFile     string
+}
+
+func validatePrivateFRPCTLS(c PrivateFRPCTLSConfig) error {
+	if !c.Enabled {
+		if c.ServerName != "" || c.CAFile != "" {
+			return errors.New("disabled private frpc TLS must not carry trust settings")
+		}
+		return nil
+	}
+	if !privateSafeText(c.ServerName, 253) || !privateTLSPath(c.CAFile) {
+		return errors.New("private frpc TLS requires a server name and safe absolute CA path")
+	}
+	return nil
+}
+
 // PrivateAdmin is optional, local-only and independent of public frp admin.
 type PrivateAdmin struct {
 	Port     int
@@ -67,10 +143,12 @@ type PrivateAdmin struct {
 }
 type PrivateFRPSConfig struct {
 	Purpose, InstanceID string
+	BindAddr            string
 	BindPort            int
 	Token               PrivateSecret
 	Admin               *PrivateAdmin
 	PluginPort          int
+	TLS                 PrivateFRPSTLSConfig
 }
 
 func (PrivateFRPSConfig) String() string     { return "[private frps configuration]" }
@@ -82,6 +160,7 @@ type PrivateClientConfig struct {
 	ServerAddr                                             string
 	ServerPort                                             int
 	Transport                                              string // Only tcp is implemented; no XTCP or fallback claims.
+	TLS                                                    PrivateFRPCTLSConfig
 	Token, Credential, GrantSecret                         PrivateSecret
 	Admin                                                  *PrivateAdmin
 	GateIP                                                 string
@@ -132,22 +211,45 @@ func RenderPrivateFRPS(c PrivateFRPSConfig) (RenderedConfig, error) {
 	if c.Purpose != PrivatePurpose || !privateID(c.InstanceID) || !privatePort(c.BindPort) || !privatePort(c.PluginPort) || c.BindPort == c.PluginPort || !validPrivateSecret(c.Token) {
 		return RenderedConfig{}, errors.New("invalid private frps configuration")
 	}
+	bindAddr := c.BindAddr
+	if bindAddr == "" {
+		bindAddr = "127.0.0.1"
+	}
+	if !privateBindAddress(bindAddr) {
+		return RenderedConfig{}, errors.New("private frps bind address must be a numeric unicast or unspecified IP")
+	}
+	if !loopback(bindAddr) && !c.TLS.Enabled {
+		return RenderedConfig{}, errors.New("private frps bind beyond loopback requires TLS")
+	}
+	if err := validatePrivateFRPSTLS(c.TLS); err != nil {
+		return RenderedConfig{}, err
+	}
 	if c.Admin != nil && (c.Admin.Port == c.BindPort || c.Admin.Port == c.PluginPort || c.Admin.Password.Ref == c.Token.Ref || c.Admin.Password.Value == c.Token.Value) {
 		return RenderedConfig{}, errors.New("private admin must be independent")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "bindAddr = \"127.0.0.1\"\nbindPort = %d\nauth.method = \"token\"\nauth.token = %s\n", c.BindPort, privateTemplate(privateTokenEnv))
+	fmt.Fprintf(&b, "bindAddr = %s\nbindPort = %d\nauth.method = \"token\"\nauth.token = %s\n", strconv.Quote(bindAddr), c.BindPort, privateTemplate(privateTokenEnv))
 	secrets := map[string]string{privateTokenEnv: c.Token.Value}
 	if err := privateAdmin(&b, c.Admin, secrets); err != nil {
 		return RenderedConfig{}, err
+	}
+	fmt.Fprintf(&b, "transport.tls.force = %t\n", c.TLS.Enabled)
+	if c.TLS.Enabled {
+		fmt.Fprintf(&b, "transport.tls.certFile = %s\ntransport.tls.keyFile = %s\n", strconv.Quote(c.TLS.CertFile), strconv.Quote(c.TLS.KeyFile))
 	}
 	fmt.Fprintf(&b, "\n[[httpPlugins]]\nname = \"private-access\"\naddr = \"127.0.0.1:%d\"\npath = %s\nops = [\"Login\", \"NewProxy\", \"CloseProxy\", \"Ping\", \"NewWorkConn\", \"NewUserConn\"]\n", c.PluginPort, strconv.Quote("/private-access/"+c.InstanceID))
 	return privateRendered(&b, secrets)
 }
 
 func RenderPrivateFRPC(c PrivateClientConfig) (RenderedConfig, error) {
-	if c.Purpose != PrivatePurpose || !privateID(c.InstanceID) || !privateID(c.DeviceID) || !privateID(c.ClientID) || !privateID(c.GrantID) || c.Epoch == 0 || !loopback(c.ServerAddr) || !privatePort(c.ServerPort) || c.Transport != "tcp" || !validPrivateSecret(c.Token) || !validPrivateSecret(c.Credential) || !validPrivateSecret(c.GrantSecret) {
+	if c.Purpose != PrivatePurpose || !privateID(c.InstanceID) || !privateID(c.DeviceID) || !privateID(c.ClientID) || !privateID(c.GrantID) || c.Epoch == 0 || !privateClientEndpoint(c.ServerAddr) || !privatePort(c.ServerPort) || c.Transport != "tcp" || !validPrivateSecret(c.Token) || !validPrivateSecret(c.Credential) || !validPrivateSecret(c.GrantSecret) {
 		return RenderedConfig{}, errors.New("invalid private frpc configuration")
+	}
+	if !loopback(c.ServerAddr) && !c.TLS.Enabled {
+		return RenderedConfig{}, errors.New("remote private frpc endpoint requires TLS")
+	}
+	if err := validatePrivateFRPCTLS(c.TLS); err != nil {
+		return RenderedConfig{}, err
 	}
 	secretsList := []PrivateSecret{c.Token, c.Credential, c.GrantSecret}
 	if c.Admin != nil {
@@ -171,6 +273,11 @@ func RenderPrivateFRPC(c PrivateClientConfig) (RenderedConfig, error) {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "serverAddr = %s\nserverPort = %d\nuser = %s\ntransport.protocol = \"tcp\"\nauth.method = \"token\"\nauth.token = %s\n", strconv.Quote(c.ServerAddr), c.ServerPort, strconv.Quote(user), privateTemplate(privateTokenEnv))
+	// Keep the legacy loopback zero value verbatim: omitting enable retains the
+	// official automatic TLS default, without asserting explicit CA verification.
+	if c.TLS.Enabled {
+		fmt.Fprintf(&b, "transport.tls.enable = true\ntransport.tls.serverName = %s\ntransport.tls.trustedCaFile = %s\n", strconv.Quote(c.TLS.ServerName), strconv.Quote(c.TLS.CAFile))
+	}
 	secrets := map[string]string{privateTokenEnv: c.Token.Value, privateCredentialEnv: c.Credential.Value, privateGrantEnv: c.GrantSecret.Value}
 	if err := privateAdmin(&b, c.Admin, secrets); err != nil {
 		return RenderedConfig{}, err
