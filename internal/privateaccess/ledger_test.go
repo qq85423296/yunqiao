@@ -20,7 +20,7 @@ func TestLedgerRevocationPersistsAndFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
-		if err = s.CreateGrant(LedgerGrant{ID: id, ServiceID: "s", ClientID: id, SecretRef: "vault:" + id, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		if err = s.CreateGrant(testCompleteGrant(id, "s", id, now.Add(time.Hour))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestLedgerMigrationAndCAS(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "localhost:22"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:ref", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -131,7 +131,7 @@ func TestLedgerRestartDoesNotRenew(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "localhost:22"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:ref", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Close(); err != nil {
@@ -173,7 +173,7 @@ func TestLedgerIdempotencyAndExpiration(t *testing.T) {
 	}
 	now := time.Now()
 	s.now = func() time.Time { return now }
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: now.Add(time.Second)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", now.Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Second)

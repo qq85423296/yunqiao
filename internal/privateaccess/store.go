@@ -97,7 +97,7 @@ func openLedgerDBWithClock(db *sql.DB, owns bool, now func() time.Time) (*Ledger
 	if _, err = conn.ExecContext(context.Background(), "PRAGMA busy_timeout=5000"); err != nil {
 		return nil, err
 	}
-	if err = migrateLedger(conn); err != nil {
+	if err = migrateLedger(conn, now()); err != nil {
 		return nil, fmt.Errorf("private ledger migration: %w", err)
 	}
 	return s, nil
@@ -109,7 +109,7 @@ func (s *Ledger) Close() error {
 	return nil
 }
 
-func migrateLedger(conn *sql.Conn) error {
+func migrateLedger(conn *sql.Conn, now time.Time) error {
 	ctx := context.Background()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
@@ -127,7 +127,7 @@ func migrateLedger(conn *sql.Conn) error {
 	if err := conn.QueryRowContext(ctx, `SELECT count(*), coalesce(max(version),0) FROM private_ledger_schema`).Scan(&count, &version); err != nil {
 		return err
 	}
-	if count > 1 || version < 0 || version > 4 {
+	if count > 1 || version < 0 || version > 5 {
 		return fmt.Errorf("unsupported ledger schema version %d", version)
 	}
 	if version == 0 {
@@ -176,6 +176,59 @@ func migrateLedger(conn *sql.Conn) error {
 			`CREATE UNIQUE INDEX private_endpoint_provider ON private_experimental_endpoints(device_id) WHERE role='provider'`,
 			`CREATE UNIQUE INDEX private_endpoint_visitor ON private_experimental_endpoints(client_id) WHERE role='visitor'`,
 			`UPDATE private_ledger_schema SET version=4`,
+		} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+	if version < 5 {
+		// v4 and older rows have no role credentials. Actively fence every
+		// non-terminal legacy grant instead of inventing secrets or treating the
+		// historical secretKey alone as sufficient for the new execution contract.
+		var invalid int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM access_grants WHERE revoked=0 AND (typeof(epoch)<>'integer' OR epoch<1 OR epoch>=9223372036854775807 OR typeof(revision)<>'integer' OR revision<1 OR revision>=9223372036854775807)`).Scan(&invalid); err != nil {
+			return err
+		}
+		if invalid != 0 {
+			return fmt.Errorf("legacy active grant epoch/revision is invalid or exhausted")
+		}
+		for _, q := range []string{
+			`ALTER TABLE access_grants ADD COLUMN provider_credential_ref TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE access_grants ADD COLUMN visitor_credential_ref TEXT NOT NULL DEFAULT ''`,
+		} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE revoked=0`, now.UTC().UnixNano()); err != nil {
+			return err
+		}
+		for _, q := range []string{
+			`CREATE TABLE private_relay_instances (
+				instance_id TEXT PRIMARY KEY,
+				device_id TEXT NOT NULL UNIQUE,
+				purpose TEXT NOT NULL CHECK(purpose='private-access'),
+				admission_credential_ref TEXT NOT NULL UNIQUE CHECK(substr(admission_credential_ref,1,6)='vault:' AND length(admission_credential_ref)>6),
+				bind_port INTEGER NOT NULL UNIQUE CHECK(typeof(bind_port)='integer' AND bind_port BETWEEN 1 AND 65535),
+				generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>=1),
+				revocation_epoch INTEGER NOT NULL CHECK(typeof(revocation_epoch)='integer' AND revocation_epoch>=1),
+				revoked INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revoked)='integer' AND revoked IN(0,1)),
+				revoked_at INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revoked_at)='integer' AND revoked_at>=0)
+			)`,
+			`CREATE TRIGGER private_grant_epoch_no_downgrade BEFORE UPDATE OF epoch ON access_grants
+			 WHEN typeof(OLD.epoch)<>'integer' OR typeof(NEW.epoch)<>'integer' OR NEW.epoch<OLD.epoch
+			 BEGIN SELECT RAISE(ABORT,'private grant epoch cannot decrease or change integer type'); END`,
+			`CREATE TRIGGER private_instance_generation_no_downgrade BEFORE UPDATE OF generation ON private_relay_instances
+			 WHEN typeof(OLD.generation)<>'integer' OR typeof(NEW.generation)<>'integer' OR NEW.generation<OLD.generation
+			 BEGIN SELECT RAISE(ABORT,'private instance generation cannot decrease or change integer type'); END`,
+			`CREATE TRIGGER private_instance_epoch_no_downgrade BEFORE UPDATE OF revocation_epoch ON private_relay_instances
+			 WHEN typeof(OLD.revocation_epoch)<>'integer' OR typeof(NEW.revocation_epoch)<>'integer' OR NEW.revocation_epoch<OLD.revocation_epoch
+			 BEGIN SELECT RAISE(ABORT,'private instance epoch cannot decrease or change integer type'); END`,
+			`CREATE TRIGGER private_instance_revoked_permanent BEFORE UPDATE OF revoked ON private_relay_instances
+			 WHEN OLD.revoked=1 AND (typeof(NEW.revoked)<>'integer' OR NEW.revoked<>1)
+			 BEGIN SELECT RAISE(ABORT,'private instance revocation is permanent'); END`,
+			`UPDATE private_ledger_schema SET version=5`,
 		} {
 			if _, err := conn.ExecContext(ctx, q); err != nil {
 				return err

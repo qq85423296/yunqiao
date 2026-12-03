@@ -78,7 +78,7 @@ func grantPrivateView(v privateaccess.LedgerGrant, now time.Time) privateGrantVi
 			execution = "enforcement_pending"
 		}
 	}
-	return privateGrantView{v.ID, v.ServiceID, v.ClientID, v.SecretRef, v.ExpiresAt, v.Revision, v.Epoch, state, privateExecution{execution, v.Revision}}
+	return privateGrantView{ID: v.ID, ServiceID: v.ServiceID, ClientID: v.ClientID, CredentialRef: v.SecretRef, ExpiresAt: v.ExpiresAt, Revision: v.Revision, Epoch: v.Epoch, State: state, Execution: privateExecution{execution, v.Revision}}
 }
 func privateError(w http.ResponseWriter, status int, code string, revision int64) {
 	detail := map[string]any{"code": code, "message": code}
@@ -281,7 +281,7 @@ func (s *Service) handlePrivate(w http.ResponseWriter, r *http.Request, adminHas
 		Match string
 	}{input, r.Header.Get("If-Match")})
 	cmd := privateaccess.LedgerCommand{ID: id}
-	generatedRef := ""
+	var generatedRefs []string
 	if r.Method == http.MethodDelete {
 		match := r.Header.Get("If-Match")
 		n, e := strconv.ParseInt(strings.Trim(match, "\""), 10, 64)
@@ -322,28 +322,24 @@ func (s *Service) handlePrivate(w http.ResponseWriter, r *http.Request, adminHas
 				return
 			}
 		}
-		ref := previous.Grant.SecretRef
+		refs := []string{previous.Grant.SecretRef, previous.Grant.ProviderCredentialRef, previous.Grant.VisitorCredentialRef}
 		if replay {
-			if _, ok := privateVaultName(ref); !ok {
+			if !validStoredGrantCredentialRefs(previous.Grant) {
 				privateError(w, 500, "private_store_error", 0)
 				return
 			}
 		} else {
-			if p.vault == nil {
-				privateError(w, 503, "private_vault_unavailable", 0)
-				return
-			}
-			ref, err = p.vault.Generate()
+			refs, err = p.generatePrivateCredentials(3)
 			if err != nil {
 				privateError(w, 503, "private_vault_unavailable", 0)
 				return
 			}
-			generatedRef = ref
+			generatedRefs = refs
 		}
 		cmd.Kind = privateaccess.LedgerCreateGrant
 		cmd.ExpectedServiceRevision = input.ServiceRevision
 		cmd.ID = digest
-		cmd.Grant = privateaccess.LedgerGrant{ID: "pg_" + privateDigest(op)[:32], ServiceID: input.ServiceID, ClientID: input.ClientID, SecretRef: ref, ExpiresAt: input.ExpiresAt}
+		cmd.Grant = privateaccess.LedgerGrant{ID: "pg_" + privateDigest(op)[:32], ServiceID: input.ServiceID, ClientID: input.ClientID, SecretRef: refs[0], ProviderCredentialRef: refs[1], VisitorCredentialRef: refs[2], ExpiresAt: input.ExpiresAt}
 	} else {
 		ip := net.ParseIP(input.Target.IP)
 		if strings.TrimSpace(input.Name) == "" || len(input.Name) > 64 || ip == nil || ip.IsUnspecified() || ip.IsMulticast() || input.Target.Port < 1 || input.Target.Port > 65535 || input.ServiceID != "" || input.ServiceRevision != 0 || input.ClientID != "" || !input.ExpiresAt.IsZero() {
@@ -362,7 +358,7 @@ func (s *Service) handlePrivate(w http.ResponseWriter, r *http.Request, adminHas
 		cmd.ID = digest
 		cmd.Service = privateaccess.LedgerService{ID: "ps_" + privateDigest(op)[:32], DeviceID: input.DeviceID, Name: input.Name, Target: net.JoinHostPort(input.Target.IP, strconv.Itoa(input.Target.Port))}
 	}
-	result, response, err := p.applyPrivateCommand(op, cmd, now, generatedRef, renderPrivateMutation(r.Method, isGrant, now))
+	result, response, err := p.applyPrivateCommand(op, cmd, now, generatedRefs, renderPrivateMutation(r.Method, isGrant, now))
 	if err != nil {
 		if errors.Is(err, privateaccess.ErrLedgerInvalid) {
 			privateError(w, 422, "invalid_input", 0)
@@ -416,17 +412,20 @@ func (s *Service) handlePrivate(w http.ResponseWriter, r *http.Request, adminHas
 	writePrivateMutation(w, r.Method, isGrant, result, response)
 }
 
-// applyPrivateCommand recovers the original random credential reference when
+// applyPrivateCommand recovers all original random credential references when
 // another manager finished the same operation after our first prior() lookup.
 // The second StrictApply still validates the complete transactional digest:
 // identical requests replay, while a changed payload remains a 409 conflict.
-func (p *privateStore) applyPrivateCommand(op privateaccess.LedgerOperation, cmd privateaccess.LedgerCommand, now time.Time, generatedRef string, render func(privateaccess.LedgerResult) (privateaccess.LedgerStoredResponse, error)) (result privateaccess.LedgerResult, response privateaccess.LedgerStoredResponse, err error) {
-	if generatedRef != "" {
+func (p *privateStore) applyPrivateCommand(op privateaccess.LedgerOperation, cmd privateaccess.LedgerCommand, now time.Time, generatedRefs []string, render func(privateaccess.LedgerResult) (privateaccess.LedgerStoredResponse, error)) (result privateaccess.LedgerResult, response privateaccess.LedgerStoredResponse, err error) {
+	if len(generatedRefs) != 0 {
 		defer func() {
-			if err != nil || result.Grant.SecretRef != generatedRef {
-				// A SQL query, rather than the error returned by COMMIT, decides whether
-				// deletion is safe. A later startup reconciliation handles I/O failures.
-				_ = p.discardSecretIfOrphan(generatedRef)
+			matches := len(generatedRefs) == 3 && result.Grant.SecretRef == generatedRefs[0] && result.Grant.ProviderCredentialRef == generatedRefs[1] && result.Grant.VisitorCredentialRef == generatedRefs[2]
+			if err != nil || !matches {
+				// Each reference is checked against every committed grant/instance
+				// column immediately before deletion, including ambiguous COMMIT.
+				if cleanupErr := p.discardSecretsIfOrphan(generatedRefs); cleanupErr != nil {
+					err = errors.Join(err, cleanupErr)
+				}
 			}
 		}()
 	}
@@ -438,11 +437,13 @@ func (p *privateStore) applyPrivateCommand(op privateaccess.LedgerOperation, cmd
 		}
 		if found {
 			if cmd.Kind == privateaccess.LedgerCreateGrant {
-				if _, ok := privateVaultName(previous.Grant.SecretRef); !ok {
-					err = errors.New("stored private grant has an invalid credential reference")
+				if !validStoredGrantCredentialRefs(previous.Grant) {
+					err = errors.New("stored private grant has invalid credential references")
 					return result, response, err
 				}
 				cmd.Grant.SecretRef = previous.Grant.SecretRef
+				cmd.Grant.ProviderCredentialRef = previous.Grant.ProviderCredentialRef
+				cmd.Grant.VisitorCredentialRef = previous.Grant.VisitorCredentialRef
 			}
 			// This also resolves an ambiguous COMMIT: only an actually persisted
 			// operation can make the transactional retry return its raw response.

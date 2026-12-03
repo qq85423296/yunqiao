@@ -17,7 +17,7 @@ func TestRegistryMigrationRollbackAndRestart(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "service", DeviceID: "device", Name: "name", Target: "target"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "grant", ServiceID: "service", ClientID: "client", SecretRef: "vault:grant", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("grant", "service", "client", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.db.Exec(`INSERT INTO private_ledger_device_tombstones VALUES('revoked-device',1)`); err != nil {
@@ -26,6 +26,10 @@ func TestRegistryMigrationRollbackAndRestart(t *testing.T) {
 	// Recreate a v3 fixture. A conflicting index lets table creation succeed and
 	// the following index creation fail, proving partial v4 DDL is rolled back.
 	for _, query := range []string{
+		`DROP TABLE private_relay_instances`,
+		`DROP TRIGGER private_grant_epoch_no_downgrade`,
+		`ALTER TABLE access_grants DROP COLUMN provider_credential_ref`,
+		`ALTER TABLE access_grants DROP COLUMN visitor_credential_ref`,
 		`DROP INDEX private_endpoint_provider`,
 		`DROP INDEX private_endpoint_visitor`,
 		`DROP TABLE private_experimental_endpoints`,
@@ -67,12 +71,12 @@ func TestRegistryMigrationRollbackAndRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 4 {
+		if err = s.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 5 {
 			t.Fatalf("version %d %v", version, err)
 		}
 		service, serviceErr := s.Service("service")
 		grant, grantErr := s.Grant("grant")
-		if serviceErr != nil || grantErr != nil || service.ID != "service" || service.DeviceID != "device" || grant.ID != "grant" || grant.Epoch != 1 {
+		if serviceErr != nil || grantErr != nil || service.ID != "service" || service.DeviceID != "device" || grant.ID != "grant" || grant.Epoch != 2 || !grant.Revoked || grant.ProviderCredentialRef != "" || grant.VisitorCredentialRef != "" {
 			t.Fatalf("preserved service=%+v/%v grant=%+v/%v", service, serviceErr, grant, grantErr)
 		}
 		if err = s.Close(); err != nil {
@@ -93,7 +97,7 @@ func TestLeaseRejectsVisitorTombstoneIndependently(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "p", Name: "n", Target: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.db.Exec(`INSERT INTO private_ledger_device_tombstones VALUES('v',1)`); err != nil {
@@ -123,7 +127,7 @@ func TestProviderRevocationCascadesAndVisitorIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []string{"c1", "c2"} {
-		_, err = s.StrictApply("o", op(c), LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: LedgerGrant{ID: c, ServiceID: "s", ClientID: c, SecretRef: "vault:" + c, ExpiresAt: time.Now().Add(time.Hour)}})
+		_, err = s.StrictApply("o", op(c), LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: testCompleteGrant(c, "s", c, time.Now().Add(time.Hour))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +195,7 @@ func TestExperimentalRegistryStrictAndDeviceRevocation(t *testing.T) {
 	if _, err = s.StrictApply("owner", op("s"), svc); err != nil {
 		t.Fatal(err)
 	}
-	grant := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: LedgerGrant{ID: "g", ServiceID: "s", ClientID: "unknown", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}}
+	grant := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: testCompleteGrant("g", "s", "unknown", time.Now().Add(time.Hour))}
 	if _, err = s.StrictApply("owner", op("unknown"), grant); !errors.Is(err, ErrLedgerConflict) {
 		t.Fatalf("client %v", err)
 	}

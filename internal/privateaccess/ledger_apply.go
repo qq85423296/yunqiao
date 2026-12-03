@@ -200,6 +200,7 @@ func (s *Ledger) applyInternal(op LedgerOperation, cmd LedgerCommand, owner stri
 
 type ledgerExecutor interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // RevokeDeviceInTx applies the private-ledger portion of a device revocation in
@@ -217,12 +218,36 @@ func revokeDeviceInTransaction(ctx context.Context, exec ledgerExecutor, deviceI
 	if strings.TrimSpace(deviceID) == "" || now.IsZero() {
 		return ErrLedgerInvalid
 	}
+	// Fence both sides of every grant: services hosted by this provider and
+	// grants held by visitors registered on this device. Before any private write,
+	// validate every active counter that the statements below will increment.
+	// SQLite would otherwise promote MaxInt64+1 to REAL and could commit it.
+	const targetScope = `(service_id IN (SELECT id FROM private_services WHERE device_id=?) OR client_id IN (SELECT client_id FROM private_experimental_endpoints WHERE role='visitor' AND device_id=?))`
+	checks := []struct {
+		query string
+		args  []any
+	}{
+		{`SELECT count(*) FROM access_grants WHERE revoked=0 AND ` + targetScope + ` AND (typeof(epoch)<>'integer' OR epoch<1 OR epoch>=9223372036854775807 OR typeof(revision)<>'integer' OR revision<1 OR revision>=9223372036854775807)`, []any{deviceID, deviceID}},
+		{`SELECT count(*) FROM private_experimental_endpoints WHERE device_id=? AND revoked=0 AND (typeof(revision)<>'integer' OR revision<1 OR revision>=9223372036854775807)`, []any{deviceID}},
+		{`SELECT count(*) FROM private_services WHERE device_id=? AND revoked=0 AND (typeof(revision)<>'integer' OR revision<1 OR revision>=9223372036854775807)`, []any{deviceID}},
+		{`SELECT count(*) FROM private_relay_instances WHERE device_id=? AND revoked=0 AND (typeof(generation)<>'integer' OR generation<1 OR generation>=9223372036854775807 OR typeof(revocation_epoch)<>'integer' OR revocation_epoch<1 OR revocation_epoch>=9223372036854775807)`, []any{deviceID}},
+	}
+	for _, check := range checks {
+		var invalid int
+		if err := exec.QueryRowContext(ctx, check.query, check.args...).Scan(&invalid); err != nil {
+			return err
+		}
+		if invalid != 0 {
+			return ErrLedgerConflict
+		}
+	}
 	if _, err := exec.ExecContext(ctx, `INSERT OR IGNORE INTO private_ledger_device_tombstones(device_id,revoked_at) VALUES(?,?)`, deviceID, now.UnixNano()); err != nil {
 		return err
 	}
-	// Fence both sides of every grant: services hosted by this provider and
-	// grants held by visitors registered on this device.
-	if _, err := exec.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE revoked=0 AND (service_id IN (SELECT id FROM private_services WHERE device_id=?) OR client_id IN (SELECT client_id FROM private_experimental_endpoints WHERE role='visitor' AND device_id=?))`, now.UnixNano(), deviceID, deviceID); err != nil {
+	if _, err := exec.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE revoked=0 AND `+targetScope, now.UnixNano(), deviceID, deviceID); err != nil {
+		return err
+	}
+	if err := fencePrivateRelayInstances(ctx, exec, deviceID, now); err != nil {
 		return err
 	}
 	if _, err := exec.ExecContext(ctx, `UPDATE private_experimental_endpoints SET revoked=1,revision=revision+1 WHERE device_id=? AND revoked=0`, deviceID); err != nil {
@@ -259,13 +284,20 @@ func (s *Ledger) mutateLedger(ctx context.Context, conn *sql.Conn, cmd LedgerCom
 		result.Service = v
 	case LedgerCreateGrant:
 		v := cmd.Grant
-		if v.ID == "" || v.ServiceID == "" || v.ClientID == "" || !strings.HasPrefix(v.SecretRef, "vault:") || len(v.SecretRef) <= 6 || !v.ExpiresAt.After(now) {
+		if v.ID == "" || v.ServiceID == "" || v.ClientID == "" || !validPrivateCredentialRef(v.SecretRef) || !validPrivateCredentialRef(v.ProviderCredentialRef) || !validPrivateCredentialRef(v.VisitorCredentialRef) || v.SecretRef == v.ProviderCredentialRef || v.SecretRef == v.VisitorCredentialRef || v.ProviderCredentialRef == v.VisitorCredentialRef || !v.ExpiresAt.After(now) {
 			return zero, ErrLedgerInvalid
 		}
 		if cmd.ExpectedServiceRevision < 0 {
 			return zero, ErrLedgerInvalid
 		}
-		res, err = conn.ExecContext(ctx, `INSERT INTO access_grants(id,service_id,client_id,secret_ref,expires_at,epoch,revision) SELECT ?,id,?,?,?,1,1 FROM private_services WHERE id=? AND revoked=0 AND (?=0 OR revision=?) AND NOT EXISTS (SELECT 1 FROM private_ledger_device_tombstones WHERE device_id=private_services.device_id) AND NOT EXISTS (SELECT 1 FROM private_experimental_endpoints e LEFT JOIN private_ledger_device_tombstones t ON t.device_id=e.device_id WHERE e.role='visitor' AND e.client_id=? AND (e.revoked=1 OR t.device_id IS NOT NULL))`, v.ID, v.ClientID, v.SecretRef, v.ExpiresAt.UTC().UnixNano(), v.ServiceID, cmd.ExpectedServiceRevision, cmd.ExpectedServiceRevision, v.ClientID)
+		used, e := credentialReferencesInUse(ctx, conn, [3]string{v.SecretRef, v.ProviderCredentialRef, v.VisitorCredentialRef})
+		if e != nil {
+			return zero, e
+		}
+		if used {
+			return zero, ErrLedgerConflict
+		}
+		res, err = conn.ExecContext(ctx, `INSERT INTO access_grants(id,service_id,client_id,secret_ref,provider_credential_ref,visitor_credential_ref,expires_at,epoch,revision) SELECT ?,id,?,?,?,?,?,1,1 FROM private_services WHERE id=? AND revoked=0 AND (?=0 OR revision=?) AND NOT EXISTS (SELECT 1 FROM private_ledger_device_tombstones WHERE device_id=private_services.device_id) AND NOT EXISTS (SELECT 1 FROM private_experimental_endpoints e LEFT JOIN private_ledger_device_tombstones t ON t.device_id=e.device_id WHERE e.role='visitor' AND e.client_id=? AND (e.revoked=1 OR t.device_id IS NOT NULL))`, v.ID, v.ClientID, v.SecretRef, v.ProviderCredentialRef, v.VisitorCredentialRef, v.ExpiresAt.UTC().UnixNano(), v.ServiceID, cmd.ExpectedServiceRevision, cmd.ExpectedServiceRevision, v.ClientID)
 		if err == nil {
 			n, e := res.RowsAffected()
 			if e != nil {
@@ -298,7 +330,7 @@ func (s *Ledger) mutateLedger(ctx context.Context, conn *sql.Conn, cmd LedgerCom
 			result.Grant = current
 			return result, nil
 		}
-		res, err = conn.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE id=? AND revision=? AND revoked=0`, now.UnixNano(), cmd.ID, cmd.ExpectedRevision)
+		res, err = conn.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE id=? AND revision=? AND revoked=0 AND typeof(epoch)='integer' AND epoch>=1 AND epoch<9223372036854775807 AND typeof(revision)='integer' AND revision>=1 AND revision<9223372036854775807`, now.UnixNano(), cmd.ID, cmd.ExpectedRevision)
 		if err == nil {
 			n, e := res.RowsAffected()
 			if e != nil {
@@ -333,7 +365,14 @@ func (s *Ledger) mutateLedger(ctx context.Context, conn *sql.Conn, cmd LedgerCom
 			if n != 1 {
 				return zero, ErrLedgerConflict
 			}
-			_, err = conn.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE service_id=? AND revoked=0`, now.UnixNano(), cmd.ID)
+			_, err = conn.ExecContext(ctx, `UPDATE access_grants SET revoked=1,enforcement_pending=1,epoch=epoch+1,revision=revision+1,revoked_at=? WHERE service_id=? AND revoked=0 AND typeof(epoch)='integer' AND epoch>=1 AND epoch<9223372036854775807 AND typeof(revision)='integer' AND revision>=1 AND revision<9223372036854775807`, now.UnixNano(), cmd.ID)
+			if err == nil {
+				var remaining int
+				err = conn.QueryRowContext(ctx, `SELECT count(*) FROM access_grants WHERE service_id=? AND revoked=0`, cmd.ID).Scan(&remaining)
+				if err == nil && remaining != 0 {
+					err = ErrLedgerConflict
+				}
+			}
 			if err == nil {
 				result.Service, err = scanLedgerService(conn.QueryRowContext(ctx, `SELECT id,device_id,name,target,revision,revoked FROM private_services WHERE id=?`, cmd.ID))
 			}

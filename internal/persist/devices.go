@@ -135,7 +135,8 @@ func revokePrivateDeviceTx(tx *sql.Tx, deviceID string, now time.Time) error {
 			'private_ledger_evidence',
 			'private_ledger_leases',
 			'private_ledger_device_tombstones',
-			'private_experimental_endpoints'
+			'private_experimental_endpoints',
+			'private_relay_instances'
 		)),
 		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'private_ledger_schema')`).Scan(
 		&privateObjectsExist, &schemaExists); err != nil {

@@ -1,0 +1,505 @@
+package privateaccess
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func testCompleteGrant(id, serviceID, clientID string, expiresAt time.Time) LedgerGrant {
+	return LedgerGrant{
+		ID: id, ServiceID: serviceID, ClientID: clientID,
+		SecretRef: "vault:secret-" + id, ProviderCredentialRef: "vault:provider-" + id,
+		VisitorCredentialRef: "vault:visitor-" + id, ExpiresAt: expiresAt,
+	}
+}
+
+func TestLedgerV4MigrationRestrictsActiveGrantsWithoutInventingCredentials(t *testing.T) {
+	now := time.Date(2026, 12, 3, 14, 30, 0, 123456789, time.UTC)
+	path := filepath.Join(t.TempDir(), "ledger.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`CREATE TABLE private_ledger_schema(version INTEGER NOT NULL)`,
+		`INSERT INTO private_ledger_schema VALUES(4)`,
+		`CREATE TABLE private_services(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,name TEXT NOT NULL,target TEXT NOT NULL,revision INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE access_grants(id TEXT PRIMARY KEY,service_id TEXT NOT NULL REFERENCES private_services(id),client_id TEXT NOT NULL,secret_ref TEXT NOT NULL,expires_at INTEGER NOT NULL,epoch INTEGER NOT NULL,revision INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,enforcement_pending INTEGER NOT NULL DEFAULT 0,revoked_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE private_ledger_operations(actor TEXT NOT NULL,interface TEXT NOT NULL,target TEXT NOT NULL,key TEXT NOT NULL,digest TEXT NOT NULL,operation_id TEXT NOT NULL,created_at INTEGER NOT NULL,result TEXT NOT NULL DEFAULT '',PRIMARY KEY(actor,interface,target,key))`,
+		`CREATE TABLE private_ledger_evidence(grant_id TEXT NOT NULL,device_id TEXT NOT NULL,epoch INTEGER NOT NULL,kind TEXT NOT NULL,observed_at INTEGER NOT NULL,lease_deadline INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE private_ledger_leases(grant_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,epoch INTEGER NOT NULL,deadline INTEGER NOT NULL)`,
+		`CREATE TABLE private_ledger_device_tombstones(device_id TEXT PRIMARY KEY,revoked_at INTEGER NOT NULL)`,
+		`CREATE TABLE private_experimental_endpoints(role TEXT NOT NULL CHECK(role IN ('provider','visitor')),device_id TEXT NOT NULL,client_id TEXT NOT NULL,owner_id TEXT NOT NULL,private_preview INTEGER NOT NULL,experimental INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(role,device_id,client_id))`,
+		`INSERT INTO private_services VALUES('service','device','legacy','127.0.0.1:80',1,0)`,
+		`INSERT INTO private_experimental_endpoints VALUES('provider','device','','owner',1,1,0,1)`,
+		`INSERT INTO private_experimental_endpoints VALUES('visitor','visitor-device','client','owner',1,1,0,1)`,
+		`INSERT INTO access_grants VALUES('active','service','client','vault:legacy-secret',?,3,4,0,0,0)`,
+		`INSERT INTO access_grants VALUES('already-revoked','service','client','vault:old-secret',?,5,6,1,1,7)`,
+	} {
+		if query == `INSERT INTO access_grants VALUES('active','service','client','vault:legacy-secret',?,3,4,0,0,0)` {
+			_, err = db.Exec(query, time.Now().Add(time.Hour).UnixNano())
+		} else if query == `INSERT INTO access_grants VALUES('already-revoked','service','client','vault:old-secret',?,5,6,1,1,7)` {
+			_, err = db.Exec(query, time.Now().Add(time.Hour).UnixNano())
+		} else {
+			_, err = db.Exec(query)
+		}
+		if err != nil {
+			t.Fatalf("v4 fixture: %v", err)
+		}
+	}
+	legacyCommand := LedgerCommand{Kind: LedgerCreateGrant, ID: "legacy-request-digest", ExpectedServiceRevision: 1, Grant: LedgerGrant{ID: "active", ServiceID: "service", ClientID: "client", SecretRef: "vault:legacy-secret", ExpiresAt: now.Add(time.Hour)}}
+	legacyPayload, err := json.Marshal(legacyCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(legacyPayload)
+	legacyBody := []byte("{\"grant\":{\"id\":\"active\",\"state\":\"authorized\",\"epoch\":1}}\n")
+	legacyStored, err := json.Marshal(ledgerStoredResult{LedgerResult: LedgerResult{OperationID: "legacy-operation", Grant: legacyCommand.Grant}, Response: &ledgerPersistedResponse{Status: 201, ETag: `"1"`, Body: legacyBody}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO private_ledger_operations(actor,interface,target,key,digest,operation_id,created_at,result) VALUES('owner','POST /api/v1/access-grants','/api/v1/access-grants','legacy-key',?,'legacy-operation',?,?)`, hex.EncodeToString(digest[:]), now.UnixNano(), string(legacyStored)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		ledger, err := OpenLedgerWithClock(path, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		active, err := ledger.Grant("active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !active.Revoked || !active.EnforcementPending || active.Epoch != 4 || active.Revision != 5 {
+			t.Fatalf("legacy active grant was not fenced once: %+v", active)
+		}
+		var activeRevokedAt int64
+		if err := ledger.db.QueryRow(`SELECT revoked_at FROM access_grants WHERE id='active'`).Scan(&activeRevokedAt); err != nil || activeRevokedAt != now.UnixNano() {
+			t.Fatalf("legacy revocation time=%d error=%v", activeRevokedAt, err)
+		}
+		if active.SecretRef != "vault:legacy-secret" || active.ProviderCredentialRef != "" || active.VisitorCredentialRef != "" {
+			t.Fatalf("migration invented or rewrote credentials: %+v", active)
+		}
+		already, err := ledger.Grant("already-revoked")
+		if err != nil || !already.Revoked || already.Epoch != 5 || already.Revision != 6 || already.ProviderCredentialRef != "" || already.VisitorCredentialRef != "" {
+			t.Fatalf("terminal legacy grant changed: %+v error=%v", already, err)
+		}
+		var terminalRevokedAt int64
+		if err := ledger.db.QueryRow(`SELECT revoked_at FROM access_grants WHERE id='already-revoked'`).Scan(&terminalRevokedAt); err != nil || terminalRevokedAt != 7 {
+			t.Fatalf("terminal legacy revocation time=%d error=%v", terminalRevokedAt, err)
+		}
+		var version int
+		if err := ledger.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 5 {
+			t.Fatalf("schema version=%d error=%v", version, err)
+		}
+		var instances int
+		if err := ledger.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='private_relay_instances'`).Scan(&instances); err != nil || instances != 1 {
+			t.Fatalf("private instance table count=%d error=%v", instances, err)
+		}
+		replayed, response, err := ledger.StrictApplyWithResponse("owner", LedgerOperation{Actor: "owner", Interface: "POST /api/v1/access-grants", Target: "/api/v1/access-grants", Key: "legacy-key", OperationID: "different-request-id"}, legacyCommand, func(LedgerResult) (LedgerStoredResponse, error) {
+			t.Fatal("legacy replay regenerated its response")
+			return LedgerStoredResponse{}, nil
+		})
+		if err != nil || replayed.OperationID != "legacy-operation" || response.Status != 201 || response.ETag != `"1"` || !bytes.Equal(response.Body, legacyBody) {
+			t.Fatalf("legacy response replay result=%+v response=%+v error=%v", replayed, response, err)
+		}
+		current, err := ledger.Grant("active")
+		if err != nil || !current.Revoked || current.Epoch != 4 {
+			t.Fatalf("raw legacy response became current authorization: %+v error=%v", current, err)
+		}
+		ledger.deadlines["active"] = now.Add(time.Hour)
+		if _, err := ledger.RecordLease("active", "device", current.Epoch, time.Second); !errors.Is(err, ErrLedgerConflict) {
+			t.Fatalf("legacy response enabled a new lease: %v", err)
+		}
+		if err := ledger.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLedgerV5MigrationFailureAndOverflowRollback(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		conflictingTable bool
+		exhaustedEpoch   bool
+	}{
+		{name: "instance table failure rolls back columns and grant fence", conflictingTable: true},
+		{name: "legacy epoch exhaustion fails before migration", exhaustedEpoch: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ledger.db")
+			ledger, err := OpenLedger(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreateService(LedgerService{ID: "service", DeviceID: "device", Name: "service", Target: "127.0.0.1:80"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreateGrant(testCompleteGrant("grant", "service", "client", time.Now().Add(time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			for _, query := range []string{
+				`DROP TABLE private_relay_instances`,
+				`DROP TRIGGER private_grant_epoch_no_downgrade`,
+				`ALTER TABLE access_grants DROP COLUMN provider_credential_ref`,
+				`ALTER TABLE access_grants DROP COLUMN visitor_credential_ref`,
+				`UPDATE private_ledger_schema SET version=4`,
+			} {
+				if _, err := ledger.db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.conflictingTable {
+				if _, err := ledger.db.Exec(`CREATE TABLE private_relay_instances(legacy TEXT)`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.exhaustedEpoch {
+				if _, err := ledger.db.Exec(`UPDATE access_grants SET epoch=9223372036854775807 WHERE id='grant'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ledger.Close(); err != nil {
+				t.Fatal(err)
+			}
+			failed, err := OpenLedger(path)
+			if err == nil || failed != nil {
+				if failed != nil {
+					_ = failed.Close()
+				}
+				t.Fatal("invalid v4 database migrated instead of failing closed")
+			}
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var version, newColumns, revoked, revision int
+			var epoch, revokedAt int64
+			if err := db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('access_grants') WHERE name IN ('provider_credential_ref','visitor_credential_ref')`).Scan(&newColumns); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT revoked,epoch,revision,revoked_at FROM access_grants WHERE id='grant'`).Scan(&revoked, &epoch, &revision, &revokedAt); err != nil {
+				t.Fatal(err)
+			}
+			expectedEpoch := int64(1)
+			if test.exhaustedEpoch {
+				expectedEpoch = 9223372036854775807
+			}
+			if version != 4 || newColumns != 0 || revoked != 0 || epoch != expectedEpoch || revision != 1 || revokedAt != 0 {
+				t.Fatalf("partial migration version=%d columns=%d revoked=%d epoch=%d revision=%d revoked_at=%d", version, newColumns, revoked, epoch, revision, revokedAt)
+			}
+			if test.conflictingTable {
+				if _, err := db.Exec(`DROP TABLE private_relay_instances`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Repair the synthetic legacy fixture to prove a subsequent valid
+				// migration follows the same explicit terminal fence path.
+				if _, err := db.Exec(`UPDATE access_grants SET epoch=1 WHERE id='grant'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ledger, err = OpenLedger(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant, err := ledger.Grant("grant")
+			if err != nil || !grant.Revoked || grant.Epoch != 2 || grant.ProviderCredentialRef != "" || grant.VisitorCredentialRef != "" {
+				t.Fatalf("repaired migration grant=%+v error=%v", grant, err)
+			}
+			if err := ledger.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPrivateRelayInstanceConstraintsAndDeviceFence(t *testing.T) {
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	input := PrivateRelayInstance{InstanceID: "instance-a", DeviceID: "device-a", AdmissionCredentialRef: "vault:admission-a", BindPort: 37011}
+	if err := ledger.RegisterExperimentalEndpoint(ExperimentalEndpoint{Role: EndpointProvider, DeviceID: "device-a", OwnerID: "owner", PrivatePreview: true, Experimental: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.CreatePrivateRelayInstance("owner", input); err != nil {
+		t.Fatal(err)
+	}
+	created, err := ledger.PrivateRelayInstanceByDevice("device-a")
+	if err != nil || created.InstanceID != input.InstanceID || created.DeviceID != input.DeviceID || created.Purpose != PrivatePurpose || created.AdmissionCredentialRef != input.AdmissionCredentialRef || created.BindPort != input.BindPort || created.Generation != 1 || created.RevocationEpoch != 1 || created.Revoked {
+		t.Fatalf("created instance=%+v error=%v", created, err)
+	}
+	for _, otherDevice := range []string{"device-b", "device-c"} {
+		if err := ledger.RegisterExperimentalEndpoint(ExperimentalEndpoint{Role: EndpointProvider, DeviceID: otherDevice, OwnerID: "owner", PrivatePreview: true, Experimental: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, duplicate := range []PrivateRelayInstance{
+		{InstanceID: "instance-b", DeviceID: "device-a", AdmissionCredentialRef: "vault:admission-b", BindPort: 37012},
+		{InstanceID: "instance-a", DeviceID: "device-b", AdmissionCredentialRef: "vault:admission-b", BindPort: 37012},
+		{InstanceID: "instance-b", DeviceID: "device-b", AdmissionCredentialRef: "vault:admission-b", BindPort: 37011},
+		{InstanceID: "instance-b", DeviceID: "device-b", AdmissionCredentialRef: "vault:admission-a", BindPort: 37012},
+		{InstanceID: "instance-b", DeviceID: "device-b", AdmissionCredentialRef: "vault:secret-used", BindPort: 37012},
+	} {
+		if duplicate.AdmissionCredentialRef == "vault:secret-used" {
+			if err := ledger.CreateService(LedgerService{ID: "service", DeviceID: "provider", Name: "service", Target: "127.0.0.1:80"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreateGrant(testCompleteGrant("grant", "service", "client", time.Now().Add(time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			duplicate.AdmissionCredentialRef = "vault:secret-grant"
+		}
+		if err := ledger.CreatePrivateRelayInstance("owner", duplicate); !errors.Is(err, ErrLedgerConflict) {
+			t.Fatalf("duplicate/conflicting instance=%+v error=%v", duplicate, err)
+		}
+	}
+	for column := 0; column < 3; column++ {
+		candidate := testCompleteGrant("blocked-by-instance", "service", "other-client", time.Now().Add(time.Hour))
+		switch column {
+		case 0:
+			candidate.SecretRef = created.AdmissionCredentialRef
+		case 1:
+			candidate.ProviderCredentialRef = created.AdmissionCredentialRef
+		case 2:
+			candidate.VisitorCredentialRef = created.AdmissionCredentialRef
+		}
+		if err := ledger.CreateGrant(candidate); !errors.Is(err, ErrLedgerConflict) {
+			t.Fatalf("grant reused instance admission in column %d: %v", column, err)
+		}
+	}
+	for _, ref := range []string{"vault:provider-grant", "vault:visitor-grant"} {
+		candidate := PrivateRelayInstance{InstanceID: "blocked-by-grant", DeviceID: "device-b", AdmissionCredentialRef: ref, BindPort: 37012}
+		if err := ledger.CreatePrivateRelayInstance("owner", candidate); !errors.Is(err, ErrLedgerConflict) {
+			t.Fatalf("instance reused grant role ref %q: %v", ref, err)
+		}
+	}
+	if err := ledger.CreatePrivateRelayInstance("other-owner", PrivateRelayInstance{InstanceID: "other", DeviceID: "device-b", AdmissionCredentialRef: "vault:other", BindPort: 37012}); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("cross-owner instance creation error=%v", err)
+	}
+	if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "unregistered", DeviceID: "missing", AdmissionCredentialRef: "vault:unregistered", BindPort: 37012}); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("unregistered provider error=%v", err)
+	}
+	if err := ledger.RevokeDevice("device-c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "revoked", DeviceID: "device-c", AdmissionCredentialRef: "vault:revoked", BindPort: 37012}); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("revoked/tombstoned provider error=%v", err)
+	}
+	for _, invalid := range []PrivateRelayInstance{
+		{}, {InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "vault:ref", BindPort: 0},
+		{InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "vault:ref", BindPort: 65536},
+		{InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "not-a-ref", BindPort: 37012},
+		{InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "vault:ref", BindPort: 37012, Generation: 2},
+		{InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "vault:ref", BindPort: 37012, RevocationEpoch: 2},
+		{InstanceID: "i", DeviceID: "d", AdmissionCredentialRef: "vault:ref", BindPort: 37012, Revoked: true},
+	} {
+		if err := ledger.CreatePrivateRelayInstance("owner", invalid); !errors.Is(err, ErrLedgerInvalid) {
+			t.Fatalf("invalid instance=%+v error=%v", invalid, err)
+		}
+	}
+
+	if err := ledger.RevokeDevice("device-a"); err != nil {
+		t.Fatal(err)
+	}
+	fenced, err := ledger.PrivateRelayInstanceByDevice("device-a")
+	if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 || fenced.RevokedAt.IsZero() {
+		t.Fatalf("fenced instance=%+v error=%v", fenced, err)
+	}
+	if err := ledger.RevokeDevice("device-a"); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := ledger.PrivateRelayInstanceByDevice("device-a")
+	if err != nil || repeated != fenced {
+		t.Fatalf("repeat fence advanced state: before=%+v after=%+v error=%v", fenced, repeated, err)
+	}
+	for _, query := range []string{
+		`UPDATE private_relay_instances SET generation=1 WHERE instance_id='instance-a'`,
+		`UPDATE private_relay_instances SET revocation_epoch=1 WHERE instance_id='instance-a'`,
+		`UPDATE private_relay_instances SET revoked=0 WHERE instance_id='instance-a'`,
+	} {
+		if _, err := ledger.db.Exec(query); err == nil {
+			t.Fatalf("unsafe instance downgrade succeeded: %s", query)
+		}
+	}
+	if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "instance-b", DeviceID: "device-b", AdmissionCredentialRef: "vault:admission-b", BindPort: 37011}); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("revoked instance port was reused: %v", err)
+	}
+}
+
+func TestGrantRequiresIndependentCredentialReferences(t *testing.T) {
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	if err := ledger.CreateService(LedgerService{ID: "service", DeviceID: "device", Name: "service", Target: "127.0.0.1:80"}); err != nil {
+		t.Fatal(err)
+	}
+	valid := testCompleteGrant("first", "service", "client", time.Now().Add(time.Hour))
+	for _, invalid := range []LedgerGrant{
+		valid,
+		func() LedgerGrant { g := valid; g.ProviderCredentialRef = ""; return g }(),
+		func() LedgerGrant { g := valid; g.VisitorCredentialRef = ""; return g }(),
+		func() LedgerGrant { g := valid; g.ProviderCredentialRef = g.SecretRef; return g }(),
+		func() LedgerGrant { g := valid; g.VisitorCredentialRef = g.SecretRef; return g }(),
+		func() LedgerGrant { g := valid; g.VisitorCredentialRef = g.ProviderCredentialRef; return g }(),
+	} {
+		if invalid.ProviderCredentialRef != "" && invalid.VisitorCredentialRef != "" && invalid.SecretRef != invalid.ProviderCredentialRef && invalid.SecretRef != invalid.VisitorCredentialRef && invalid.ProviderCredentialRef != invalid.VisitorCredentialRef {
+			continue
+		}
+		invalid.ID = "invalid"
+		if err := ledger.CreateGrant(invalid); !errors.Is(err, ErrLedgerInvalid) {
+			t.Fatalf("invalid credentials=%+v error=%v", invalid, err)
+		}
+	}
+	if err := ledger.CreateGrant(valid); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := ledger.Grant(valid.ID)
+	if err != nil || stored.ProviderCredentialRef != valid.ProviderCredentialRef || stored.VisitorCredentialRef != valid.VisitorCredentialRef {
+		t.Fatalf("stored grant=%+v error=%v", stored, err)
+	}
+	second := testCompleteGrant("second", "service", "client-2", time.Now().Add(time.Hour))
+	for _, ref := range [3]string{valid.SecretRef, valid.ProviderCredentialRef, valid.VisitorCredentialRef} {
+		for column := 0; column < 3; column++ {
+			candidate := second
+			switch column {
+			case 0:
+				candidate.SecretRef = ref
+			case 1:
+				candidate.ProviderCredentialRef = ref
+			case 2:
+				candidate.VisitorCredentialRef = ref
+			}
+			if err := ledger.CreateGrant(candidate); !errors.Is(err, ErrLedgerConflict) {
+				t.Fatalf("reused ref %q in column %d: %v", ref, column, err)
+			}
+		}
+	}
+
+	// Simulate damaged/restored data bypassing creation validation. Lease issuance
+	// must independently reject a superficially active grant with missing refs.
+	if _, err := ledger.db.Exec(`INSERT INTO access_grants(id,service_id,client_id,secret_ref,expires_at,epoch,revision,revoked,enforcement_pending,revoked_at,provider_credential_ref,visitor_credential_ref) VALUES('damaged','service','client','vault:damaged',?,1,1,0,0,0,'','')`, time.Now().Add(time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.deadlines["damaged"] = time.Now().Add(time.Hour)
+	if _, err := ledger.RecordLease("damaged", "device", 1, time.Second); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("incomplete active grant obtained a lease: %v", err)
+	}
+	terminal := testCompleteGrant("terminal", "service", "client", time.Now().Add(time.Hour))
+	if _, err := ledger.db.Exec(`INSERT INTO access_grants(id,service_id,client_id,secret_ref,provider_credential_ref,visitor_credential_ref,expires_at,epoch,revision,revoked,enforcement_pending,revoked_at) VALUES(?,?,?,?,?,?,?,1,1,1,1,1)`, terminal.ID, terminal.ServiceID, terminal.ClientID, terminal.SecretRef, terminal.ProviderCredentialRef, terminal.VisitorCredentialRef, terminal.ExpiresAt.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	ledger.deadlines[terminal.ID] = time.Now().Add(time.Hour)
+	if _, err := ledger.RecordLease(terminal.ID, "device", 1, time.Second); !errors.Is(err, ErrLedgerConflict) {
+		t.Fatalf("terminal legacy grant obtained a new lease: %v", err)
+	}
+}
+
+func TestPrivateFenceIntegerOverflowFailsClosed(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		counter  string
+		maxGrant bool
+	}{
+		{name: "instance generation", counter: "generation"},
+		{name: "instance revocation epoch", counter: "revocation_epoch"},
+		{name: "grant epoch", maxGrant: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ledger.Close()
+			if err := ledger.RegisterExperimentalEndpoint(ExperimentalEndpoint{Role: EndpointProvider, DeviceID: "device", OwnerID: "owner", PrivatePreview: true, Experimental: true}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreateService(LedgerService{ID: "service", DeviceID: "device", Name: "service", Target: "127.0.0.1:80"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreateGrant(testCompleteGrant("grant", "service", "client", time.Now().Add(time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "instance", DeviceID: "device", AdmissionCredentialRef: "vault:admission", BindPort: 37071}); err != nil {
+				t.Fatal(err)
+			}
+			const maximum = int64(9223372036854775807)
+			if test.maxGrant {
+				if _, err := ledger.db.Exec(`UPDATE access_grants SET epoch=? WHERE id='grant'`, maximum); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := ledger.db.Exec(`UPDATE private_relay_instances SET `+test.counter+`=? WHERE instance_id='instance'`, maximum); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := ledger.RevokeDevice("device"); !errors.Is(err, ErrLedgerConflict) {
+				t.Fatalf("exhausted fence error=%v", err)
+			}
+			grant, err := ledger.Grant("grant")
+			if err != nil || grant.Revoked || (!test.maxGrant && grant.Epoch != 1) || (test.maxGrant && grant.Epoch != maximum) || grant.Revision != 1 {
+				t.Fatalf("partial grant fence committed: %+v error=%v", grant, err)
+			}
+			instance, err := ledger.PrivateRelayInstanceByDevice("device")
+			expectedGeneration, expectedEpoch := int64(1), int64(1)
+			if test.counter == "generation" {
+				expectedGeneration = maximum
+			} else if test.counter == "revocation_epoch" {
+				expectedEpoch = maximum
+			}
+			if err != nil || instance.Revoked || instance.Generation != expectedGeneration || instance.RevocationEpoch != expectedEpoch {
+				t.Fatalf("partial instance fence committed: %+v error=%v", instance, err)
+			}
+			var tombstones int
+			if err := ledger.db.QueryRow(`SELECT count(*) FROM private_ledger_device_tombstones WHERE device_id='device'`).Scan(&tombstones); err != nil || tombstones != 0 {
+				t.Fatalf("failed fence left tombstone=%d error=%v", tombstones, err)
+			}
+			if test.maxGrant {
+				if _, err := ledger.db.Exec(`UPDATE access_grants SET epoch=1 WHERE id='grant'`); err == nil {
+					t.Fatal("grant epoch downgrade succeeded")
+				}
+			}
+		})
+	}
+}
+
+func TestRevokeDeviceInTxRequiresPrivateInstanceSchema(t *testing.T) {
+	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	if _, err := ledger.db.Exec(`DROP TABLE private_relay_instances`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := ledger.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := RevokeDeviceInTx(context.Background(), tx, "device", time.Now()); err == nil {
+		t.Fatal("device revocation accepted an incomplete v5 schema")
+	}
+}

@@ -159,7 +159,7 @@ func (s *Ledger) OwnerGrants(owner, after string, limit int) ([]LedgerGrant, err
 	if limit < 1 || limit > 200 {
 		return nil, ErrLedgerInvalid
 	}
-	rows, err := s.db.Query(`SELECT g.id,g.service_id,g.client_id,g.secret_ref,g.expires_at,g.epoch,g.revision,g.revoked,g.enforcement_pending FROM access_grants g JOIN private_services s ON s.id=g.service_id JOIN private_experimental_endpoints p ON p.role='provider' AND p.device_id=s.device_id JOIN private_experimental_endpoints v ON v.role='visitor' AND v.client_id=g.client_id WHERE p.owner_id=? AND v.owner_id=p.owner_id AND g.id>? ORDER BY g.id LIMIT ?`, owner, after, limit)
+	rows, err := s.db.Query(`SELECT g.id,g.service_id,g.client_id,g.secret_ref,g.expires_at,g.epoch,g.revision,g.revoked,g.enforcement_pending,g.provider_credential_ref,g.visitor_credential_ref FROM access_grants g JOIN private_services s ON s.id=g.service_id JOIN private_experimental_endpoints p ON p.role='provider' AND p.device_id=s.device_id JOIN private_experimental_endpoints v ON v.role='visitor' AND v.client_id=g.client_id WHERE p.owner_id=? AND v.owner_id=p.owner_id AND g.id>? ORDER BY g.id LIMIT ?`, owner, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +184,7 @@ func (s *Ledger) OwnerGrant(owner, id string) (LedgerGrant, error) {
 	if strings.TrimSpace(owner) == "" || id == "" {
 		return LedgerGrant{}, ErrLedgerInvalid
 	}
-	return scanLedgerGrant(s.db.QueryRow(`SELECT g.id,g.service_id,g.client_id,g.secret_ref,g.expires_at,g.epoch,g.revision,g.revoked,g.enforcement_pending FROM access_grants g JOIN private_services s ON s.id=g.service_id JOIN private_experimental_endpoints p ON p.role='provider' AND p.device_id=s.device_id JOIN private_experimental_endpoints v ON v.role='visitor' AND v.client_id=g.client_id WHERE p.owner_id=? AND v.owner_id=p.owner_id AND g.id=?`, owner, id))
+	return scanLedgerGrant(s.db.QueryRow(`SELECT g.id,g.service_id,g.client_id,g.secret_ref,g.expires_at,g.epoch,g.revision,g.revoked,g.enforcement_pending,g.provider_credential_ref,g.visitor_credential_ref FROM access_grants g JOIN private_services s ON s.id=g.service_id JOIN private_experimental_endpoints p ON p.role='provider' AND p.device_id=s.device_id JOIN private_experimental_endpoints v ON v.role='visitor' AND v.client_id=g.client_id WHERE p.owner_id=? AND v.owner_id=p.owner_id AND g.id=?`, owner, id))
 }
 
 // Check ownership before idempotency lookup, including for replay after revocation.

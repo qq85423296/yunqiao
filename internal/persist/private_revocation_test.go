@@ -41,6 +41,16 @@ type privateRevocationGrantState struct {
 	RevokedAt          int64
 }
 
+type privateRevocationInstanceState struct {
+	Purpose         string
+	AdmissionRef    string
+	BindPort        int
+	Generation      int64
+	RevocationEpoch int64
+	Revoked         bool
+	RevokedAt       int64
+}
+
 type privateRevocationSnapshot struct {
 	Services   map[string]privateRevocationServiceState
 	Endpoints  map[string]privateRevocationEndpointState
@@ -72,6 +82,11 @@ func TestRevokeDevicePrivateProviderAndVisitor(t *testing.T) {
 				t.Fatalf("returned device differs from stored device:\nreturned: %+v\nstored:   %+v", device, stored)
 			}
 			assertPrivateRevocationSnapshot(t, store.db, test.expected(now))
+			assertPrivateRevocationInstance(t, store.db, test.deviceID == privateRevocationProviderDevice, now)
+			var publicAllocations int
+			if err := store.db.QueryRow(`SELECT count(*) FROM relay_allocations`).Scan(&publicAllocations); err != nil || publicAllocations != 1 {
+				t.Fatalf("private instance touched public allocations: count=%d error=%v", publicAllocations, err)
+			}
 			assertPrivateRevocationAudit(t, store, 1, "success", 8, now)
 		})
 	}
@@ -90,6 +105,24 @@ func TestRevokeDevicePrivateFailureRollsBackEverything(t *testing.T) {
 				WHEN NEW.device_id = 'provider-device' AND NEW.revoked = 1
 				BEGIN SELECT RAISE(ABORT, 'injected private endpoint failure'); END`,
 			wantError: "injected private endpoint failure",
+		},
+		{
+			name: "private instance fence failure after grant writes",
+			statement: `CREATE TRIGGER private_revocation_fail_instance
+				BEFORE UPDATE ON private_relay_instances
+				WHEN NEW.device_id = 'provider-device' AND NEW.revoked = 1
+				BEGIN SELECT RAISE(ABORT, 'injected private instance failure'); END`,
+			wantError: "injected private instance failure",
+		},
+		{
+			name:      "endpoint revision exhaustion rolls back public device",
+			statement: `UPDATE private_experimental_endpoints SET revision=9223372036854775807 WHERE role='provider' AND device_id='provider-device'`,
+			wantError: "private ledger: conflict",
+		},
+		{
+			name:      "service revision exhaustion rolls back public device",
+			statement: `UPDATE private_services SET revision=9223372036854775807 WHERE id='service'`,
+			wantError: "private ledger: conflict",
 		},
 		{
 			name: "public audit failure after private writes",
@@ -112,11 +145,14 @@ func TestRevokeDevicePrivateFailureRollsBackEverything(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			store := newPrivateRevocationStore(t, privateRevocationProviderDevice)
 			seedPrivateRevocationLedger(t, store)
-			beforePublic := privateRevocationPublicDevice(t, store, privateRevocationProviderDevice)
-			beforePrivate := privateRevocationState(t, store.db)
 			if _, err := store.db.Exec(test.statement); err != nil {
 				t.Fatalf("inject SQLite failure: %v", err)
 			}
+			// Capture the durable state after fault/corruption injection and before
+			// RevokeDevice, so rollback must preserve the injected counter exactly.
+			beforePublic := privateRevocationPublicDevice(t, store, privateRevocationProviderDevice)
+			beforePrivate := privateRevocationState(t, store.db)
+			beforeInstance := privateRevocationInstance(t, store.db, privateRevocationProviderDevice)
 
 			_, err := store.RevokeDevice(privateRevocationProviderDevice,
 				time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC), AuditEntry{})
@@ -130,6 +166,10 @@ func TestRevokeDevicePrivateFailureRollsBackEverything(t *testing.T) {
 			afterPrivate := privateRevocationState(t, store.db)
 			if !reflect.DeepEqual(afterPrivate, beforePrivate) {
 				t.Fatalf("private ledger changed after rollback:\nbefore: %+v\nafter:  %+v", beforePrivate, afterPrivate)
+			}
+			afterInstance := privateRevocationInstance(t, store.db, privateRevocationProviderDevice)
+			if !reflect.DeepEqual(afterInstance, beforeInstance) {
+				t.Fatalf("private instance changed after rollback: before=%+v after=%+v", beforeInstance, afterInstance)
 			}
 			assertPrivateRevocationAuditCount(t, store, 0)
 		})
@@ -159,6 +199,7 @@ func TestRevokeDeviceAlreadyRevokedRepairsPrivateLedger(t *testing.T) {
 		t.Fatalf("public no-op advanced or changed device:\nfirst:    %+v\nrepaired: %+v", first, repaired)
 	}
 	assertPrivateRevocationSnapshot(t, store.db, expectedPrivateProviderRevocation(repairNow))
+	assertPrivateRevocationInstance(t, store.db, true, repairNow)
 	assertPrivateRevocationAudit(t, store, 2, "noop", first.DesiredRevision, repairNow)
 
 	// A further repeat must not advance either public or private revisions/epochs,
@@ -172,6 +213,7 @@ func TestRevokeDeviceAlreadyRevokedRepairsPrivateLedger(t *testing.T) {
 		t.Fatalf("repeated public no-op changed device:\nfirst:    %+v\nrepeated: %+v", first, repeated)
 	}
 	assertPrivateRevocationSnapshot(t, store.db, expectedPrivateProviderRevocation(repairNow))
+	assertPrivateRevocationInstance(t, store.db, true, repairNow)
 	assertPrivateRevocationAudit(t, store, 3, "noop", first.DesiredRevision, repeatNow)
 }
 
@@ -196,6 +238,25 @@ func TestRevokeDeviceWithoutPrivateSchemaCompatibility(t *testing.T) {
 	}
 	assertPrivateRevocationAudit(t, store, 2, "noop", 8, secondNow)
 	assertPrivateLedgerSchemaExists(t, store.db, false)
+}
+
+func TestRevokeDeviceDropMarkerProtectsPrivateInstanceOnlyDatabase(t *testing.T) {
+	store := newPrivateRevocationStore(t, "legacy-device")
+	before := privateRevocationPublicDevice(t, store, "legacy-device")
+	// No ledger marker or other private object exists. The new table alone must
+	// prevent the standalone-public compatibility path from committing.
+	if _, err := store.db.Exec(`CREATE TABLE private_relay_instances(device_id TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.RevokeDevice("legacy-device", time.Date(2026, 12, 3, 17, 0, 0, 0, time.UTC), AuditEntry{})
+	if err == nil || !strings.Contains(err.Error(), "private ledger schema marker missing or invalid") {
+		t.Fatalf("drop-marker protection error=%v", err)
+	}
+	after := privateRevocationPublicDevice(t, store, "legacy-device")
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("public device committed despite private instance residue: before=%+v after=%+v", before, after)
+	}
+	assertPrivateRevocationAuditCount(t, store, 0)
 }
 
 func newPrivateRevocationStore(t *testing.T, deviceID string) *Store {
@@ -256,6 +317,12 @@ func seedPrivateRevocationLedger(t *testing.T, store *Store) {
 			t.Fatalf("RegisterExperimentalEndpoint(%s/%s) error = %v", endpoint.Role, endpoint.DeviceID, err)
 		}
 	}
+	if err := ledger.CreatePrivateRelayInstance("owner", privateaccess.PrivateRelayInstance{
+		InstanceID: "private-instance-provider", DeviceID: privateRevocationProviderDevice,
+		AdmissionCredentialRef: "vault:admission-provider", BindPort: 37420,
+	}); err != nil {
+		t.Fatalf("create private relay instance: %v", err)
+	}
 	operation := func(key string) privateaccess.LedgerOperation {
 		return privateaccess.LedgerOperation{Actor: "test", Interface: "seed", Target: key, Key: key, OperationID: key}
 	}
@@ -268,8 +335,8 @@ func seedPrivateRevocationLedger(t *testing.T, store *Store) {
 		t.Fatalf("create private service: %v", err)
 	}
 	for _, grant := range []privateaccess.LedgerGrant{
-		{ID: "grant-target", ServiceID: "service", ClientID: "client-target", SecretRef: "vault:target", ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)},
-		{ID: "grant-other", ServiceID: "service", ClientID: "client-other", SecretRef: "vault:other", ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{ID: "grant-target", ServiceID: "service", ClientID: "client-target", SecretRef: "vault:target", ProviderCredentialRef: "vault:provider-target", VisitorCredentialRef: "vault:visitor-target", ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{ID: "grant-other", ServiceID: "service", ClientID: "client-other", SecretRef: "vault:other", ProviderCredentialRef: "vault:provider-other", VisitorCredentialRef: "vault:visitor-other", ExpiresAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)},
 	} {
 		if _, err := ledger.StrictApply("owner", operation(grant.ID), privateaccess.LedgerCommand{
 			Kind: privateaccess.LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: grant,
@@ -453,6 +520,29 @@ func assertPrivateRevocationSnapshot(t *testing.T, db *sql.DB, want privateRevoc
 	got := privateRevocationState(t, db)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("private ledger state mismatch:\ngot:  %+v\nwant: %+v", got, want)
+	}
+}
+
+func privateRevocationInstance(t *testing.T, db *sql.DB, deviceID string) privateRevocationInstanceState {
+	t.Helper()
+	var state privateRevocationInstanceState
+	if err := db.QueryRow(`SELECT purpose,admission_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at FROM private_relay_instances WHERE device_id=?`, deviceID).Scan(&state.Purpose, &state.AdmissionRef, &state.BindPort, &state.Generation, &state.RevocationEpoch, &state.Revoked, &state.RevokedAt); err != nil {
+		t.Fatalf("read private relay instance: %v", err)
+	}
+	return state
+}
+
+func assertPrivateRevocationInstance(t *testing.T, db *sql.DB, revoked bool, now time.Time) {
+	t.Helper()
+	state := privateRevocationInstance(t, db, privateRevocationProviderDevice)
+	wantGeneration, wantEpoch := int64(1), int64(1)
+	wantRevokedAt := int64(0)
+	if revoked {
+		wantGeneration, wantEpoch = 2, 2
+		wantRevokedAt = now.UTC().UnixNano()
+	}
+	if state.Purpose != privateaccess.PrivatePurpose || state.AdmissionRef != "vault:admission-provider" || state.BindPort != 37420 || state.Generation != wantGeneration || state.RevocationEpoch != wantEpoch || state.Revoked != revoked || state.RevokedAt != wantRevokedAt {
+		t.Fatalf("private instance state=%+v revoked=%v", state, revoked)
 	}
 }
 

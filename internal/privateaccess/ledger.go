@@ -13,6 +13,8 @@ type LedgerService struct {
 }
 type LedgerGrant struct {
 	ID, ServiceID, ClientID, SecretRef string
+	ProviderCredentialRef              string `json:",omitempty"`
+	VisitorCredentialRef               string `json:",omitempty"`
 	ExpiresAt                          time.Time
 	Epoch, Revision                    int64
 	Revoked, EnforcementPending        bool
@@ -30,7 +32,7 @@ func (s *Ledger) CreateGrant(v LedgerGrant) error {
 func scanLedgerGrant(row interface{ Scan(...any) error }) (LedgerGrant, error) {
 	var g LedgerGrant
 	var expires int64
-	err := row.Scan(&g.ID, &g.ServiceID, &g.ClientID, &g.SecretRef, &expires, &g.Epoch, &g.Revision, &g.Revoked, &g.EnforcementPending)
+	err := row.Scan(&g.ID, &g.ServiceID, &g.ClientID, &g.SecretRef, &expires, &g.Epoch, &g.Revision, &g.Revoked, &g.EnforcementPending, &g.ProviderCredentialRef, &g.VisitorCredentialRef)
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, ErrLedgerNotFound
 	}
@@ -38,7 +40,7 @@ func scanLedgerGrant(row interface{ Scan(...any) error }) (LedgerGrant, error) {
 	return g, err
 }
 
-const ledgerGrantColumns = `id,service_id,client_id,secret_ref,expires_at,epoch,revision,revoked,enforcement_pending`
+const ledgerGrantColumns = `id,service_id,client_id,secret_ref,expires_at,epoch,revision,revoked,enforcement_pending,provider_credential_ref,visitor_credential_ref`
 
 func (s *Ledger) Grant(id string) (LedgerGrant, error) {
 	return scanLedgerGrant(s.db.QueryRow(`SELECT `+ledgerGrantColumns+` FROM access_grants WHERE id=?`, id))
@@ -64,7 +66,7 @@ func (s *Ledger) RenewGrant(id string, revision int64, expires time.Time) (Ledge
 		return LedgerGrant{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE access_grants SET expires_at=?,revision=revision+1,epoch=epoch+1 WHERE id=? AND revision=? AND revoked=0 AND expires_at>?`, expires.UTC().UnixNano(), id, revision, now.UnixNano())
+	res, err := tx.Exec(`UPDATE access_grants SET expires_at=?,revision=revision+1,epoch=epoch+1 WHERE id=? AND revision=? AND revoked=0 AND expires_at>? AND provider_credential_ref<>'' AND visitor_credential_ref<>'' AND typeof(epoch)='integer' AND epoch>=1 AND epoch<9223372036854775807 AND typeof(revision)='integer' AND revision>=1 AND revision<9223372036854775807`, expires.UTC().UnixNano(), id, revision, now.UnixNano())
 	if err != nil {
 		return LedgerGrant{}, err
 	}

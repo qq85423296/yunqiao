@@ -17,6 +17,25 @@ import (
 	"yunqiao/internal/privateaccess"
 )
 
+func generatePrivateTestCredentials(t *testing.T, store *privateStore) []string {
+	t.Helper()
+	refs := make([]string, 3)
+	for i := range refs {
+		ref, err := store.vault.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs[i] = ref
+	}
+	return refs
+}
+
+func privateTestGrantWithCredentials(t *testing.T, store *privateStore, id, serviceID, clientID string, expiresAt time.Time) privateaccess.LedgerGrant {
+	t.Helper()
+	refs := generatePrivateTestCredentials(t, store)
+	return privateaccess.LedgerGrant{ID: id, ServiceID: serviceID, ClientID: clientID, SecretRef: refs[0], ProviderCredentialRef: refs[1], VisitorCredentialRef: refs[2], ExpiresAt: expiresAt}
+}
+
 func TestPrivateStoreExclusiveLockAndCrashOrphanReconcile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "manager.db")
@@ -142,11 +161,9 @@ func TestPrivateStorePreservesReferencedAndDamagedCredentials(t *testing.T) {
 	if err := store.ledger.CreateService(privateaccess.LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "127.0.0.1:8080"}); err != nil {
 		t.Fatal(err)
 	}
-	ref, err := store.vault.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ledger.CreateGrant(privateaccess.LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: ref, ExpiresAt: now.Add(time.Hour)}); err != nil {
+	grant := privateTestGrantWithCredentials(t, store, "g", "s", "c", now.Add(time.Hour))
+	ref := grant.SecretRef
+	if err := store.ledger.CreateGrant(grant); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -157,11 +174,13 @@ func TestPrivateStorePreservesReferencedAndDamagedCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := store.vault.Resolve(ref)
-	if err != nil || len(secret) != 32 {
-		t.Fatalf("referenced credential did not survive reconciliation: len=%d err=%v", len(secret), err)
+	for _, referenced := range []string{grant.SecretRef, grant.ProviderCredentialRef, grant.VisitorCredentialRef} {
+		secret, err := store.vault.Resolve(referenced)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("referenced credential did not survive reconciliation: len=%d err=%v", len(secret), err)
+		}
+		clear(secret)
 	}
-	clear(secret)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -203,69 +222,263 @@ func TestPrivateGrantRandomReferenceRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := privateaccess.LedgerOperation{Actor: privateAdmin, Interface: "POST /api/v1/access-grants", Target: "/api/v1/access-grants", Key: "race", OperationID: "race"}
-	firstRef, err := store.vault.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := privateaccess.LedgerCommand{Kind: privateaccess.LedgerCreateGrant, ID: "request-digest-one", ExpectedServiceRevision: 1, Grant: privateaccess.LedgerGrant{ID: "pg_recovery", ServiceID: "s", ClientID: "client", SecretRef: firstRef, ExpiresAt: now.Add(time.Hour)}}
+	firstRefs := generatePrivateTestCredentials(t, store)
+	command := privateaccess.LedgerCommand{Kind: privateaccess.LedgerCreateGrant, ID: "request-digest-one", ExpectedServiceRevision: 1, Grant: privateaccess.LedgerGrant{ID: "pg_recovery", ServiceID: "s", ClientID: "client", SecretRef: firstRefs[0], ProviderCredentialRef: firstRefs[1], VisitorCredentialRef: firstRefs[2], ExpiresAt: now.Add(time.Hour)}}
 	render := renderPrivateMutation(http.MethodPost, true, now)
-	first, firstResponse, err := store.applyPrivateCommand(op, command, now, firstRef, render)
+	first, firstResponse, err := store.applyPrivateCommand(op, command, now, firstRefs, render)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate a request that generated its random ref before the first request
-	// committed, then observed ErrLedgerConflict from the operation digest.
-	secondRef, err := store.vault.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Simulate a request that generated three random refs before the first
+	// request committed, then observed ErrLedgerConflict from the digest.
+	secondRefs := generatePrivateTestCredentials(t, store)
 	secondCommand := command
-	secondCommand.Grant.SecretRef = secondRef
-	second, secondResponse, err := store.applyPrivateCommand(op, secondCommand, now, secondRef, render)
+	secondCommand.Grant.SecretRef = secondRefs[0]
+	secondCommand.Grant.ProviderCredentialRef = secondRefs[1]
+	secondCommand.Grant.VisitorCredentialRef = secondRefs[2]
+	second, secondResponse, err := store.applyPrivateCommand(op, secondCommand, now, secondRefs, render)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Grant.SecretRef != firstRef || string(secondResponse.Body) != string(firstResponse.Body) || secondResponse.ETag != firstResponse.ETag || secondResponse.Status != firstResponse.Status {
-		t.Fatal("random-ref recovery did not return the original result and response")
+	if second.Grant.SecretRef != firstRefs[0] || second.Grant.ProviderCredentialRef != firstRefs[1] || second.Grant.VisitorCredentialRef != firstRefs[2] || string(secondResponse.Body) != string(firstResponse.Body) || secondResponse.ETag != firstResponse.ETag || secondResponse.Status != firstResponse.Status {
+		t.Fatal("random-ref recovery did not return all original refs and response")
 	}
-	secondName, _ := privateVaultName(secondRef)
-	if _, err := os.Lstat(filepath.Join(store.vaultPath, secondName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("losing random credential was not reclaimed: %v", err)
+	for _, ref := range secondRefs {
+		name, _ := privateVaultName(ref)
+		if _, err := os.Lstat(filepath.Join(store.vaultPath, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("losing random credential was not reclaimed: %v", err)
+		}
 	}
 	var grants int
 	if err := store.db.QueryRow(`SELECT count(*) FROM access_grants`).Scan(&grants); err != nil || grants != 1 {
 		t.Fatalf("grant count=%d err=%v", grants, err)
 	}
-	if err := store.discardSecretIfOrphan(firstRef); err != nil {
-		t.Fatal(err)
+	for _, ref := range firstRefs {
+		if err := store.discardSecretIfOrphan(ref); err != nil {
+			t.Fatal(err)
+		}
+		secret, err := store.vault.Resolve(ref)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("referenced secret was deleted after an ambiguous result: len=%d err=%v", len(secret), err)
+		}
+		clear(secret)
 	}
-	secret, err := store.vault.Resolve(firstRef)
-	if err != nil || len(secret) != 32 {
-		t.Fatalf("referenced secret was deleted after an ambiguous result: len=%d err=%v", len(secret), err)
-	}
-	clear(secret)
 
-	// Recovering the ref must not weaken same-key/different-payload detection.
-	changedRef, err := store.vault.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Recovering refs must not weaken same-key/different-payload detection.
+	changedRefs := generatePrivateTestCredentials(t, store)
 	changed := command
 	changed.ID = "request-digest-two"
-	changed.Grant.SecretRef = changedRef
+	changed.Grant.SecretRef = changedRefs[0]
+	changed.Grant.ProviderCredentialRef = changedRefs[1]
+	changed.Grant.VisitorCredentialRef = changedRefs[2]
 	changed.Grant.ExpiresAt = now.Add(2 * time.Hour)
-	_, _, err = store.applyPrivateCommand(op, changed, now, changedRef, render)
+	_, _, err = store.applyPrivateCommand(op, changed, now, changedRefs, render)
 	if !errors.Is(err, privateaccess.ErrLedgerConflict) {
 		t.Fatalf("changed payload was accepted: %v", err)
 	}
-	changedName, _ := privateVaultName(changedRef)
-	if _, err := os.Lstat(filepath.Join(store.vaultPath, changedName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("changed-payload credential was not reclaimed: %v", err)
+	for _, ref := range changedRefs {
+		name, _ := privateVaultName(ref)
+		if _, err := os.Lstat(filepath.Join(store.vaultPath, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("changed-payload credential was not reclaimed: %v", err)
+		}
 	}
 	stored, err := store.ledger.Grant(first.Grant.ID)
 	if err != nil || !stored.ExpiresAt.Equal(first.Grant.ExpiresAt) {
 		t.Fatalf("changed payload mutated original grant: %+v err=%v", stored, err)
+	}
+}
+
+func TestPrivateCredentialGenerationAndMutationFailuresCleanAllRefs(t *testing.T) {
+	t.Run("third generation fails", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := openPrivateStore(filepath.Join(dir, "manager.db"), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		generate := store.generateCredential
+		calls := 0
+		store.generateCredential = func() (string, error) {
+			calls++
+			if calls == 3 {
+				return "", errors.New("injected generation failure")
+			}
+			return generate()
+		}
+		refs, err := store.generatePrivateCredentials(3)
+		if err == nil || len(refs) != 2 || calls != 3 {
+			t.Fatalf("generation refs=%d calls=%d error=%v", len(refs), calls, err)
+		}
+		entries, readErr := os.ReadDir(store.vaultPath)
+		if readErr != nil || len(entries) != 0 {
+			t.Fatalf("partially generated credentials remain: entries=%d error=%v", len(entries), readErr)
+		}
+	})
+
+	t.Run("database mutation fails after generation", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
+		store, err := openPrivateStore(filepath.Join(dir, "manager.db"), dir, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		for _, endpoint := range []privateaccess.ExperimentalEndpoint{
+			{Role: privateaccess.EndpointProvider, DeviceID: "provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true},
+			{Role: privateaccess.EndpointVisitor, DeviceID: "visitor", ClientID: "client", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true},
+		} {
+			if err := store.ledger.RegisterExperimentalEndpoint(endpoint); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.ledger.CreateService(privateaccess.LedgerService{ID: "s", DeviceID: "provider", Name: "n", Target: "127.0.0.1:8080"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.Exec(`CREATE TRIGGER fail_private_grant_insert BEFORE INSERT ON access_grants BEGIN SELECT RAISE(ABORT,'injected grant insert failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		refs, err := store.generatePrivateCredentials(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := privateaccess.LedgerOperation{Actor: privateAdmin, Interface: "POST /api/v1/access-grants", Target: "/api/v1/access-grants", Key: "failure", OperationID: "failure"}
+		cmd := privateaccess.LedgerCommand{Kind: privateaccess.LedgerCreateGrant, ID: "failure-digest", ExpectedServiceRevision: 1, Grant: privateaccess.LedgerGrant{ID: "pg_failure", ServiceID: "s", ClientID: "client", SecretRef: refs[0], ProviderCredentialRef: refs[1], VisitorCredentialRef: refs[2], ExpiresAt: now.Add(time.Hour)}}
+		_, _, err = store.applyPrivateCommand(op, cmd, now, refs, renderPrivateMutation(http.MethodPost, true, now))
+		if err == nil {
+			t.Fatal("injected database failure was ignored")
+		}
+		entries, readErr := os.ReadDir(store.vaultPath)
+		if readErr != nil || len(entries) != 0 {
+			t.Fatalf("failed mutation left credentials: entries=%d error=%v", len(entries), readErr)
+		}
+		var operations, grants int
+		if err := store.db.QueryRow(`SELECT count(*) FROM private_ledger_operations`).Scan(&operations); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.db.QueryRow(`SELECT count(*) FROM access_grants`).Scan(&grants); err != nil {
+			t.Fatal(err)
+		}
+		if operations != 0 || grants != 0 {
+			t.Fatalf("failed mutation committed operations=%d grants=%d", operations, grants)
+		}
+	})
+}
+
+func TestPrivateInstanceInternalAllocationAndVaultRecovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manager.db")
+	store, err := openPrivateStore(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ledger.RegisterExperimentalEndpoint(privateaccess.ExperimentalEndpoint{Role: privateaccess.EndpointProvider, DeviceID: "provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true}); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := store.createPrivateRelayInstance(privateAdmin, "private-instance", "provider", 37051)
+	if err != nil || instance.Purpose != privateaccess.PrivatePurpose || instance.BindPort != 37051 || instance.Generation != 1 || instance.RevocationEpoch != 1 {
+		t.Fatalf("internal allocation=%+v error=%v", instance, err)
+	}
+	admissionRef := instance.AdmissionCredentialRef
+	if _, err := store.createPrivateRelayInstance("other-owner", "other-instance", "provider", 37052); !errors.Is(err, privateaccess.ErrLedgerConflict) {
+		t.Fatalf("cross-owner allocation error=%v", err)
+	}
+	entries, err := os.ReadDir(store.vaultPath)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("failed allocation left an admission orphan: entries=%d error=%v", len(entries), err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openPrivateStore(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	secret, err := reopened.vault.Resolve(admissionRef)
+	if err != nil || len(secret) != 32 {
+		t.Fatalf("admission credential did not survive restart: len=%d error=%v", len(secret), err)
+	}
+	clear(secret)
+	if err := reopened.ledger.RevokeDevice("provider"); err != nil {
+		t.Fatal(err)
+	}
+	fenced, err := reopened.ledger.PrivateRelayInstanceByDevice("provider")
+	if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 {
+		t.Fatalf("instance fence=%+v error=%v", fenced, err)
+	}
+	if err := reopened.discardSecretIfOrphan(admissionRef); err != nil {
+		t.Fatal(err)
+	}
+	secret, err = reopened.vault.Resolve(admissionRef)
+	if err != nil {
+		t.Fatalf("referenced revoked-instance admission was deleted: %v", err)
+	}
+	clear(secret)
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := openPrivateStore(path, dir)
+	if err != nil {
+		t.Fatalf("consistent revoked instance failed reconciliation: %v", err)
+	}
+	defer verified.Close()
+	fenced, err = verified.ledger.PrivateRelayInstanceByDevice("provider")
+	if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 {
+		t.Fatalf("revoked instance changed after restart: %+v error=%v", fenced, err)
+	}
+}
+
+func TestPrivateStoreRejectsCorruptInstanceGenerationAndRevocationState(t *testing.T) {
+	for _, mode := range []string{"non-integer generation", "tombstone without instance fence"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "manager.db")
+			store, err := openPrivateStore(path, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ledger.RegisterExperimentalEndpoint(privateaccess.ExperimentalEndpoint{Role: privateaccess.EndpointProvider, DeviceID: "provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true}); err != nil {
+				t.Fatal(err)
+			}
+			instance, err := store.createPrivateRelayInstance(privateAdmin, "instance", "provider", 37052)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "tombstone without instance fence" {
+				if _, err := store.db.Exec(`INSERT INTO private_ledger_device_tombstones VALUES('provider',1)`); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				conn, err := store.db.Conn(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, query := range []string{`DROP TRIGGER private_instance_generation_no_downgrade`, `PRAGMA ignore_check_constraints=ON`, `UPDATE private_relay_instances SET generation=1.5 WHERE instance_id='instance'`} {
+					if _, err := conn.ExecContext(t.Context(), query); err != nil {
+						_ = conn.Close()
+						t.Fatal(err)
+					}
+				}
+				if err := conn.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			failed, err := openPrivateStore(path, dir)
+			if err == nil || failed != nil {
+				if failed != nil {
+					_ = failed.Close()
+				}
+				t.Fatal("corrupt instance state passed startup reconciliation")
+			}
+			name, _ := privateVaultName(instance.AdmissionCredentialRef)
+			if _, err := os.Lstat(filepath.Join(dir, "private-vault", name)); err != nil {
+				t.Fatalf("failed reconciliation deleted referenced admission: %v", err)
+			}
+		})
 	}
 }
 
@@ -403,7 +616,7 @@ func TestPrivateHTTPServiceRevisionCASAndOriginalReplay(t *testing.T) {
 		t.Fatalf("failed CAS reserved operation: count=%d err=%v", operations, err)
 	}
 	entries, err := os.ReadDir(s.private.vaultPath)
-	if err != nil || len(entries) != 1 {
+	if err != nil || len(entries) != 3 {
 		t.Fatalf("stale CAS generated a credential: entries=%d err=%v", len(entries), err)
 	}
 }
@@ -472,7 +685,7 @@ func TestPrivateHTTPOperationRetentionBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 {
+	if len(entries) != 3 {
 		t.Fatalf("expired retries left vault orphans: %d entries", len(entries))
 	}
 }

@@ -24,14 +24,15 @@ const privateAdmin = "manager-admin"
 // A separate lock database excludes other manager processes while credentials are
 // generated or reconciled, without holding a write transaction on the manager DB.
 type privateStore struct {
-	mu        sync.Mutex
-	ledger    *privateaccess.Ledger
-	db        *sql.DB
-	vault     *privateaccess.Vault
-	vaultPath string
-	lockDB    *sql.DB
-	lockConn  *sql.Conn
-	closed    bool
+	mu                 sync.Mutex
+	ledger             *privateaccess.Ledger
+	db                 *sql.DB
+	vault              *privateaccess.Vault
+	vaultPath          string
+	generateCredential func() (string, error)
+	lockDB             *sql.DB
+	lockConn           *sql.Conn
+	closed             bool
 }
 
 func openPrivateStore(dbPath, workDir string, optionalNow ...func() time.Time) (result *privateStore, returnErr error) {
@@ -93,7 +94,7 @@ func openPrivateStore(dbPath, workDir string, optionalNow ...func() time.Time) (
 	if err != nil {
 		return nil, err
 	}
-	result = &privateStore{ledger: ledger, db: db, vault: vault, vaultPath: vaultPath, lockDB: lockDB, lockConn: lockConn}
+	result = &privateStore{ledger: ledger, db: db, vault: vault, vaultPath: vaultPath, generateCredential: vault.Generate, lockDB: lockDB, lockConn: lockConn}
 	if err := result.reconcileVault(); err != nil {
 		return nil, err
 	}
@@ -172,6 +173,69 @@ func (p *privateStore) Close() error {
 	return errors.Join(vaultErr, dbErr, ledgerErr, rollbackErr, lockConnErr, lockDBErr)
 }
 
+func (p *privateStore) generatePrivateCredentials(count int) (refs []string, returnErr error) {
+	if p.vault == nil || p.generateCredential == nil || count < 1 {
+		return nil, privateaccess.ErrVaultClosed
+	}
+	defer func() {
+		if returnErr != nil && len(refs) != 0 {
+			returnErr = errors.Join(returnErr, p.discardSecretsIfOrphan(refs))
+		}
+	}()
+	for len(refs) < count {
+		ref, err := p.generateCredential()
+		if err != nil {
+			return refs, err
+		}
+		if _, ok := privateVaultName(ref); !ok {
+			return refs, privateaccess.ErrInvalidVaultRef
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+func validStoredGrantCredentialRefs(grant privateaccess.LedgerGrant) bool {
+	if _, ok := privateVaultName(grant.SecretRef); !ok {
+		return false
+	}
+	// Legacy operation snapshots and terminal records may omit both role refs.
+	// Their historical secret_ref remains mandatory; replay is not authorization.
+	if grant.ProviderCredentialRef == "" || grant.VisitorCredentialRef == "" {
+		return grant.ProviderCredentialRef == "" && grant.VisitorCredentialRef == ""
+	}
+	if _, ok := privateVaultName(grant.ProviderCredentialRef); !ok {
+		return false
+	}
+	if _, ok := privateVaultName(grant.VisitorCredentialRef); !ok {
+		return false
+	}
+	return grant.SecretRef != grant.ProviderCredentialRef && grant.SecretRef != grant.VisitorCredentialRef && grant.ProviderCredentialRef != grant.VisitorCredentialRef
+}
+
+// createPrivateRelayInstance is an internal allocation method, not an HTTP or
+// lifecycle endpoint. The caller supplies the explicit port; no service starts.
+func (p *privateStore) createPrivateRelayInstance(owner, instanceID, deviceID string, bindPort int) (result privateaccess.PrivateRelayInstance, returnErr error) {
+	refs, err := p.generatePrivateCredentials(1)
+	if err != nil {
+		return result, err
+	}
+	admissionRef := refs[0]
+	defer func() {
+		if returnErr != nil || result.AdmissionCredentialRef != admissionRef {
+			if cleanupErr := p.discardSecretsIfOrphan(refs); cleanupErr != nil {
+				returnErr = errors.Join(returnErr, cleanupErr)
+			}
+		}
+	}()
+	input := privateaccess.PrivateRelayInstance{InstanceID: instanceID, DeviceID: deviceID, AdmissionCredentialRef: admissionRef, BindPort: bindPort}
+	if err := p.ledger.CreatePrivateRelayInstance(owner, input); err != nil {
+		return result, err
+	}
+	result, returnErr = p.ledger.PrivateRelayInstanceByDevice(deviceID)
+	return result, returnErr
+}
+
 func privateDigest(v any) string {
 	raw, _ := json.Marshal(v)
 	sum := sha256.Sum256(raw)
@@ -207,32 +271,94 @@ func (p *privateStore) hasOperation(op privateaccess.LedgerOperation) (bool, err
 // entries are never deleted; any such inconsistency fails startup closed.
 func (p *privateStore) reconcileVault() error {
 	referenced := make(map[string]struct{})
-	rows, err := p.db.Query(`SELECT secret_ref FROM access_grants`)
+	addReference := func(ref string) error {
+		name, ok := privateVaultName(ref)
+		if !ok {
+			return errors.New("private vault contains an invalid stored reference")
+		}
+		if _, duplicate := referenced[name]; duplicate {
+			return errors.New("private vault credential has multiple roles or owners")
+		}
+		referenced[name] = struct{}{}
+		return nil
+	}
+	rows, err := p.db.Query(`SELECT id,secret_ref,provider_credential_ref,visitor_credential_ref,revoked FROM access_grants`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var ref string
-		if err := rows.Scan(&ref); err != nil {
+		var id, secretRef, providerRef, visitorRef string
+		var revoked bool
+		if err := rows.Scan(&id, &secretRef, &providerRef, &visitorRef, &revoked); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		name, ok := privateVaultName(ref)
-		if !ok {
+		if err := addReference(secretRef); err != nil {
 			_ = rows.Close()
-			return errors.New("private vault contains an invalid stored reference")
+			return err
 		}
-		if _, duplicate := referenced[name]; duplicate {
+		if providerRef == "" || visitorRef == "" {
+			// v5 migration has already fenced legacy active rows. Both role refs
+			// may remain empty only on that terminal compatibility path.
+			if !revoked || providerRef != "" || visitorRef != "" {
+				_ = rows.Close()
+				return errors.New("active or damaged private grant lacks independent role credentials")
+			}
+			continue
+		}
+		if err := addReference(providerRef); err != nil {
 			_ = rows.Close()
-			return errors.New("private vault credential is referenced by multiple grants")
+			return err
 		}
-		referenced[name] = struct{}{}
+		if err := addReference(visitorRef); err != nil {
+			_ = rows.Close()
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
 		return err
 	}
 	if err := rows.Close(); err != nil {
+		return err
+	}
+	var invalidInstances int
+	if err := p.db.QueryRow(`SELECT count(*) FROM private_relay_instances i WHERE
+		i.purpose<>'private-access'
+		OR typeof(i.bind_port)<>'integer' OR i.bind_port<1 OR i.bind_port>65535
+		OR typeof(i.generation)<>'integer' OR i.generation<1
+		OR typeof(i.revocation_epoch)<>'integer' OR i.revocation_epoch<1
+		OR typeof(i.revoked)<>'integer' OR i.revoked NOT IN (0,1)
+		OR typeof(i.revoked_at)<>'integer' OR i.revoked_at<0
+		OR (i.revoked=0 AND i.revoked_at<>0) OR (i.revoked=1 AND i.revoked_at=0)
+		OR NOT EXISTS(SELECT 1 FROM private_experimental_endpoints e WHERE e.role='provider' AND e.device_id=i.device_id)
+		OR (SELECT e.revoked FROM private_experimental_endpoints e WHERE e.role='provider' AND e.device_id=i.device_id)<>i.revoked
+		OR EXISTS(SELECT 1 FROM private_ledger_device_tombstones t WHERE t.device_id=i.device_id)<>i.revoked`).Scan(&invalidInstances); err != nil {
+		return err
+	}
+	if invalidInstances != 0 {
+		return errors.New("private relay instance generation or revocation state is inconsistent")
+	}
+	instanceRows, err := p.db.Query(`SELECT admission_credential_ref FROM private_relay_instances`)
+	if err != nil {
+		return err
+	}
+	for instanceRows.Next() {
+		var ref string
+		if err := instanceRows.Scan(&ref); err != nil {
+			_ = instanceRows.Close()
+			return err
+		}
+		if err := addReference(ref); err != nil {
+			_ = instanceRows.Close()
+			return err
+		}
+	}
+	if err := instanceRows.Err(); err != nil {
+		_ = instanceRows.Close()
+		return err
+	}
+	if err := instanceRows.Close(); err != nil {
 		return err
 	}
 
@@ -336,18 +462,30 @@ func privateVaultHex(name string) bool {
 	return true
 }
 
-// discardSecretIfOrphan never deletes a reference that made it into a committed
-// grant, including when the result of a database COMMIT was ambiguous.
+// discardSecretIfOrphan never deletes a reference that made it into any
+// committed grant role or instance, including after an ambiguous COMMIT.
 func (p *privateStore) discardSecretIfOrphan(ref string) error {
 	if _, ok := privateVaultName(ref); !ok {
 		return privateaccess.ErrInvalidVaultRef
 	}
 	var count int
-	if err := p.db.QueryRow(`SELECT count(*) FROM access_grants WHERE secret_ref=?`, ref).Scan(&count); err != nil {
+	if err := p.db.QueryRow(`SELECT
+		(SELECT count(*) FROM access_grants WHERE secret_ref=? OR provider_credential_ref=? OR visitor_credential_ref=?)
+		+ (SELECT count(*) FROM private_relay_instances WHERE admission_credential_ref=?)`, ref, ref, ref, ref).Scan(&count); err != nil {
 		return err
 	}
 	if count != 0 {
 		return nil
 	}
 	return p.vault.Delete(ref)
+}
+
+func (p *privateStore) discardSecretsIfOrphan(refs []string) error {
+	var cleanupErrors []error
+	for _, ref := range refs {
+		if err := p.discardSecretIfOrphan(ref); err != nil {
+			cleanupErrors = append(cleanupErrors, err)
+		}
+	}
+	return errors.Join(cleanupErrors...)
 }

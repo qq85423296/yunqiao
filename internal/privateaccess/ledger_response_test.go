@@ -75,7 +75,7 @@ func TestStrictApplyWithResponsePreservesOriginalAndChecksOwnerDigest(t *testing
 		t.Fatalf("compatibility replay result=%+v error=%v", compatible, err)
 	}
 
-	grantCommand := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: LedgerGrant{ID: "grant", ServiceID: "service", ClientID: "client", SecretRef: "vault:grant", ExpiresAt: now.Add(time.Hour)}}
+	grantCommand := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: testCompleteGrant("grant", "service", "client", now.Add(time.Hour))}
 	grantOperation := responseTestOperation("grant", "grant-key")
 	grantBody := []byte("{\"grant\":\"authorized-original\",\"epoch\":1}\n")
 	grantRenderer := func(result LedgerResult) (LedgerStoredResponse, error) {
@@ -232,7 +232,7 @@ func TestStrictApplyExpectedServiceRevisionCASAcrossLedgers(t *testing.T) {
 			defer wg.Done()
 			<-start
 			op := responseTestOperation(test.grantID, test.grantID)
-			cmd := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: test.expected, Grant: LedgerGrant{ID: test.grantID, ServiceID: "service", ClientID: "client", SecretRef: "vault:" + test.grantID, ExpiresAt: time.Now().Add(time.Hour)}}
+			cmd := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: test.expected, Grant: testCompleteGrant(test.grantID, "service", "client", time.Now().Add(time.Hour))}
 			_, err := test.ledger.StrictApply("owner", op, cmd)
 			results <- outcome{test.expected, test.grantID, err}
 		}()
@@ -285,7 +285,7 @@ func TestStrictApplyGrantCreationSerializesWithServiceRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	grantOp := responseTestOperation("grant", "grant-race")
-	grantCmd := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: LedgerGrant{ID: "grant", ServiceID: "service", ClientID: "client", SecretRef: "vault:grant", ExpiresAt: time.Now().Add(time.Hour)}}
+	grantCmd := LedgerCommand{Kind: LedgerCreateGrant, ExpectedServiceRevision: 1, Grant: testCompleteGrant("grant", "service", "client", time.Now().Add(time.Hour))}
 	revokeOp := responseTestOperation("service", "revoke-race")
 	revokeCmd := LedgerCommand{Kind: LedgerRevokeService, ID: "service", ExpectedRevision: 1}
 	type outcome struct {

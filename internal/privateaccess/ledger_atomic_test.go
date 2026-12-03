@@ -43,7 +43,7 @@ func TestLedgerApplyAtomicIdempotency(t *testing.T) {
 		t.Fatalf("payload conflict: %v", err)
 	}
 	// A failed mutation must not reserve its key; retry a corrected command with the same key.
-	bad := LedgerCommand{Kind: LedgerCreateGrant, Grant: LedgerGrant{ID: "g", ServiceID: "missing", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}}
+	bad := LedgerCommand{Kind: LedgerCreateGrant, Grant: testCompleteGrant("g", "missing", "c", time.Now().Add(time.Hour))}
 	op2 := LedgerOperation{Actor: "a", Interface: "grant", Target: "g", Key: "k", OperationID: "bad"}
 	if _, err = s.Apply(op2, bad); err == nil {
 		t.Fatal("expected failed grant")
@@ -86,7 +86,7 @@ func TestLedgerV1MigrationPreservesRecords(t *testing.T) {
 		t.Fatalf("service %+v %v", v, err)
 	}
 	var version int
-	if err = db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 4 {
+	if err = db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 5 {
 		t.Fatalf("version %d %v", version, err)
 	}
 }
@@ -161,7 +161,7 @@ func TestLedgerLeaseEvidenceWaitsForDeadline(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: now.Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", now.Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	deadline, err := s.RecordLease("g", "d", 1, 30*time.Second)
@@ -215,7 +215,7 @@ func TestLedgerLeaseDoesNotRecoverFromWallClock(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.RecordLease("g", "d", 1, time.Second)
@@ -256,7 +256,7 @@ func TestLedgerApplyCascadeAndReplayAfterRestart(t *testing.T) {
 		if err = s.CreateService(LedgerService{ID: id, DeviceID: "d", Name: "n", Target: "x"}); err != nil {
 			t.Fatal(err)
 		}
-		if err = s.CreateGrant(LedgerGrant{ID: id, ServiceID: id, ClientID: "c", SecretRef: "vault:x", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		if err = s.CreateGrant(testCompleteGrant(id, id, "c", time.Now().Add(time.Hour))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -308,7 +308,7 @@ func TestLedgerEvidenceAndServicePagination(t *testing.T) {
 	if _, err = s.ListServices("", 201); !errors.Is(err, ErrLedgerInvalid) {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s00", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s00", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	g, err := s.RevokeGrant("g", 1)

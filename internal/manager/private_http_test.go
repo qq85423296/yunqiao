@@ -117,6 +117,40 @@ func TestPrivateHTTPLifecycleReplayAndRedaction(t *testing.T) {
 	if grant.Grant.State != "authorized" || grant.Grant.Execution.State != "waiting_provider" || !strings.HasPrefix(grant.Grant.CredentialRef, "vault:") {
 		t.Fatal("unsafe grant view")
 	}
+	storedGrant, err := s.private.ledger.Grant(grant.Grant.ID)
+	if err != nil || storedGrant.SecretRef != grant.Grant.CredentialRef || !strings.HasPrefix(storedGrant.ProviderCredentialRef, "vault:") || !strings.HasPrefix(storedGrant.VisitorCredentialRef, "vault:") || storedGrant.SecretRef == storedGrant.ProviderCredentialRef || storedGrant.SecretRef == storedGrant.VisitorCredentialRef || storedGrant.ProviderCredentialRef == storedGrant.VisitorCredentialRef {
+		t.Fatalf("stored grant credentials are incomplete or not independent: %v", err)
+	}
+	for _, field := range []string{"provider_credential_ref", "visitor_credential_ref", "ProviderCredentialRef", "VisitorCredentialRef"} {
+		if strings.Contains(gw.Body.String(), field) {
+			t.Fatalf("public grant response contains internal field %q", field)
+		}
+	}
+	for _, ref := range []string{storedGrant.ProviderCredentialRef, storedGrant.VisitorCredentialRef} {
+		if strings.Contains(gw.Body.String(), ref) {
+			t.Fatal("public grant response contains an internal role reference")
+		}
+	}
+	secrets := make([][]byte, 3)
+	for i, ref := range []string{storedGrant.SecretRef, storedGrant.ProviderCredentialRef, storedGrant.VisitorCredentialRef} {
+		secret, err := s.private.vault.Resolve(ref)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("generated credential %d: len=%d error=%v", i, len(secret), err)
+		}
+		secrets[i] = secret
+	}
+	duplicateSecret := false
+	for i := range secrets {
+		for j := i + 1; j < len(secrets); j++ {
+			duplicateSecret = duplicateSecret || string(secrets[i]) == string(secrets[j])
+		}
+	}
+	for _, secret := range secrets {
+		clear(secret)
+	}
+	if duplicateSecret {
+		t.Fatal("generated credentials are not independent")
+	}
 	gr := req("POST", "/api/v1/access-grants", gbody, "")
 	expectPrivate(t, gr, 201)
 	if gr.Body.String() != gw.Body.String() {
@@ -201,11 +235,8 @@ func TestPrivateHTTPOwnerIsolationAndExpiry(t *testing.T) {
 	if e := s.private.ledger.CreateService(privateaccess.LedgerService{ID: "foreign-service", DeviceID: "foreign", Name: "hidden", Target: "127.0.0.1:8080"}); e != nil {
 		t.Fatal(e)
 	}
-	foreignRef, e := s.private.vault.Generate()
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e := s.private.ledger.CreateGrant(privateaccess.LedgerGrant{ID: "foreign-grant", ServiceID: "foreign-service", ClientID: "foreign-client", SecretRef: foreignRef, ExpiresAt: time.Now().Add(time.Hour)}); e != nil {
+	foreignGrant := privateTestGrantWithCredentials(t, s.private, "foreign-grant", "foreign-service", "foreign-client", time.Now().Add(time.Hour))
+	if e := s.private.ledger.CreateGrant(foreignGrant); e != nil {
 		t.Fatal(e)
 	}
 	expectPrivate(t, req("GET", "/api/v1/private-services/foreign-service", "", ""), 404)

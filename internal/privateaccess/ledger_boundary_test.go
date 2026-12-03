@@ -18,7 +18,7 @@ func TestLedgerLeaseGrantBoundary(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	g := LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: now.Add(-time.Second)}
+	g := testCompleteGrant("g", "s", "c", now.Add(-time.Second))
 	if err = s.CreateGrant(g); !errors.Is(err, ErrLedgerInvalid) {
 		t.Fatalf("past direct %v", err)
 	}
@@ -79,7 +79,7 @@ func TestLedgerLeaseRestartAndCrossInstanceRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"g", "h"} {
-		if err = a.CreateGrant(LedgerGrant{ID: id, ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		if err = a.CreateGrant(testCompleteGrant(id, "s", "c", time.Now().Add(time.Minute))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -109,7 +109,7 @@ func TestLedgerServiceRepeatRevoke(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Minute))); err != nil {
 		t.Fatal(err)
 	}
 	op := LedgerOperation{Actor: "a", Interface: "delete", Target: "s", Key: "one", OperationID: "one"}
@@ -144,7 +144,7 @@ func TestLedgerDeviceTombstoneAndRepeatRevoke(t *testing.T) {
 	if err = s.CreateService(LedgerService{ID: "s", DeviceID: "d", Name: "n", Target: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.CreateGrant(LedgerGrant{ID: "g", ServiceID: "s", ClientID: "c", SecretRef: "vault:g", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if err = s.CreateGrant(testCompleteGrant("g", "s", "c", time.Now().Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	first, err := s.RevokeGrant("g", 1)
