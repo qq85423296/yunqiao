@@ -1,0 +1,1014 @@
+{
+  "scope": "local_loopback_logical_identities_only",
+  "platform": "Linux/x86_64",
+  "sampled_at_utc": "2026-12-03T06:21:54Z",
+  "checks": {
+    "stcp_a": {
+      "passed": true,
+      "target_bytes": 128,
+      "challenge_bytes": 128
+    },
+    "stcp_b": {
+      "passed": true,
+      "target_bytes": 128,
+      "challenge_bytes": 128
+    },
+    "concurrent_isolation": {
+      "passed": true,
+      "exact_target_echo": [
+        true,
+        true
+      ]
+    },
+    "raw_visitor_positive": {
+      "passed": true,
+      "native_response_type": "3",
+      "target_bytes": 128,
+      "correct_signature": true
+    },
+    "anonymous_visitor": {
+      "passed": true,
+      "native_response_type": "3",
+      "error_present": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s",
+      "correct_signature": true,
+      "run_id_omitted": true
+    },
+    "wrong_secret": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "wrong_server_user": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "wrong_server_name": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "cross_instance": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "cross_visitor": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "wrong_metadata": {
+      "passed": true,
+      "client_exit": 1,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "wrong_role": {
+      "passed": true,
+      "client_exit": 1,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "wrong_admission": {
+      "passed": true,
+      "client_exit": 1,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "visitor_new_proxy": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "forged_provider": {
+      "passed": true,
+      "target_bytes": 0,
+      "target_deltas": {
+        "a": 0,
+        "b": 0
+      },
+      "target_barrier": "idle_and_stable_2.2s"
+    },
+    "policy_missing": {
+      "passed": true,
+      "client_exit": 1
+    },
+    "policy_expired": {
+      "passed": true,
+      "client_exit": 1
+    },
+    "run_id_lifecycle": {
+      "passed": true,
+      "initial_nonempty": true,
+      "distinct_on_restart": true
+    },
+    "verify_xtcp_fallback": {
+      "passed": true,
+      "exit_code": 0,
+      "fallbackTimeoutMs": 3000,
+      "stcp_bindPort": -1,
+      "scope": "parser_only"
+    },
+    "plugin_offline": {
+      "passed": true,
+      "client_exit": 1
+    }
+  },
+  "binaries": {
+    "frpc": {
+      "version": "0.72.0",
+      "sha256": "522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e",
+      "size": 17461410
+    },
+    "frps": {
+      "version": "0.72.0",
+      "sha256": "4ad311e0630cf12945041143b926f515458836e896ff93c253d43c98cf304b89",
+      "size": 21319842
+    }
+  },
+  "xtcp_direct": "not_run",
+  "archive_integrity": "verified_sha256_and_members",
+  "archive": {
+    "sha256": "daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804",
+    "size": 14564595,
+    "members_sha256": {
+      "frpc": "522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e",
+      "frps": "4ad311e0630cf12945041143b926f515458836e896ff93c253d43c98cf304b89"
+    },
+    "metadata_reference": "GitHub metadata SHA256 and size supplied by lead"
+  },
+  "config_verify": [
+    {
+      "binary": "frps",
+      "exit_code": 0
+    },
+    {
+      "binary": "frps",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    }
+  ],
+  "routing": [
+    {
+      "provider": "provider-a",
+      "device": "logical-device-a",
+      "client": "visitor-a",
+      "grant": "grant-a",
+      "instance": "private-instance-a",
+      "endpoint": "127.0.0.1:37403",
+      "serverUser": "provider-a",
+      "serverName": "grant-a",
+      "epoch": 1,
+      "revision": 1,
+      "target": "127.0.0.1:37401",
+      "visitor_bind": "127.0.0.1:37405"
+    },
+    {
+      "provider": "provider-b",
+      "device": "logical-device-b",
+      "client": "visitor-b",
+      "grant": "grant-b",
+      "instance": "private-instance-b",
+      "endpoint": "127.0.0.1:37404",
+      "serverUser": "provider-b",
+      "serverName": "grant-b",
+      "epoch": 1,
+      "revision": 1,
+      "target": "127.0.0.1:37402",
+      "visitor_bind": "127.0.0.1:37406"
+    }
+  ],
+  "events": [
+    {
+      "seq": 1,
+      "op": "Login",
+      "identity": "provider-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 2,
+      "op": "NewProxy",
+      "identity": "provider-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "allow_users",
+        "proxy_name",
+        "proxy_type",
+        "sk",
+        "user"
+      ],
+      "metadata_fields": [],
+      "user_fields": [
+        "metas",
+        "run_id",
+        "user"
+      ],
+      "run_id_present": true,
+      "proxy_name": "provider-a.grant-a"
+    },
+    {
+      "seq": 3,
+      "op": "Login",
+      "identity": "provider-b",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 4,
+      "op": "NewProxy",
+      "identity": "provider-b",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "allow_users",
+        "proxy_name",
+        "proxy_type",
+        "sk",
+        "user"
+      ],
+      "metadata_fields": [],
+      "user_fields": [
+        "metas",
+        "run_id",
+        "user"
+      ],
+      "run_id_present": true,
+      "proxy_name": "provider-b.grant-b"
+    },
+    {
+      "seq": 5,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 6,
+      "op": "Login",
+      "identity": "visitor-b",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 7,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "client_address",
+        "client_spec",
+        "metas",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 8,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 9,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 10,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 11,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 12,
+      "op": "Login",
+      "identity": "visitor-b",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 13,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": false,
+      "reason": "invalid_identity",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 14,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": false,
+      "reason": "invalid_identity",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 15,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 16,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 17,
+      "op": "NewProxy",
+      "identity": "visitor-a",
+      "allowed": false,
+      "reason": "proxy_policy_denied",
+      "fields": [
+        "allow_users",
+        "proxy_name",
+        "proxy_type",
+        "sk",
+        "user"
+      ],
+      "metadata_fields": [],
+      "user_fields": [
+        "metas",
+        "run_id",
+        "user"
+      ],
+      "run_id_present": true,
+      "proxy_name": "visitor-a.grant-a"
+    },
+    {
+      "seq": 18,
+      "op": "Login",
+      "identity": "provider-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 19,
+      "op": "NewProxy",
+      "identity": "provider-a",
+      "allowed": false,
+      "reason": "proxy_policy_denied",
+      "fields": [
+        "allow_users",
+        "proxy_name",
+        "proxy_type",
+        "sk",
+        "user"
+      ],
+      "metadata_fields": [],
+      "user_fields": [
+        "metas",
+        "run_id",
+        "user"
+      ],
+      "run_id_present": true,
+      "proxy_name": "provider-a.grant-b"
+    },
+    {
+      "seq": 20,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": false,
+      "reason": "policy_missing",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 21,
+      "op": "Login",
+      "identity": "visitor-a",
+      "allowed": false,
+      "reason": "policy_expired",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 22,
+      "op": "Login",
+      "identity": "provider-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "arch",
+        "client_address",
+        "client_spec",
+        "hostname",
+        "metas",
+        "os",
+        "pool_count",
+        "privilege_key",
+        "timestamp",
+        "user",
+        "version"
+      ],
+      "metadata_fields": [
+        "credential",
+        "identity",
+        "role"
+      ],
+      "user_fields": [],
+      "run_id_present": false,
+      "proxy_name": null
+    },
+    {
+      "seq": 23,
+      "op": "NewProxy",
+      "identity": "provider-a",
+      "allowed": true,
+      "reason": "allowed",
+      "fields": [
+        "allow_users",
+        "proxy_name",
+        "proxy_type",
+        "sk",
+        "user"
+      ],
+      "metadata_fields": [],
+      "user_fields": [
+        "metas",
+        "run_id",
+        "user"
+      ],
+      "run_id_present": true,
+      "proxy_name": "provider-a.grant-a"
+    }
+  ],
+  "target_bytes": {
+    "a": 384,
+    "b": 256
+  },
+  "cleanup": {
+    "all_processes_reaped": true,
+    "all_ports_released": true,
+    "process_count": 20,
+    "processes": [
+      {
+        "pid": 3970749,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970761,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970772,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970783,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970797,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970808,
+        "exit_code": -15
+      },
+      {
+        "pid": 3970949,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971018,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971222,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971276,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971340,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971439,
+        "exit_code": 1
+      },
+      {
+        "pid": 3971526,
+        "exit_code": 1
+      },
+      {
+        "pid": 3971569,
+        "exit_code": 1
+      },
+      {
+        "pid": 3971618,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971734,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971769,
+        "exit_code": 1
+      },
+      {
+        "pid": 3971782,
+        "exit_code": 1
+      },
+      {
+        "pid": 3971795,
+        "exit_code": -15
+      },
+      {
+        "pid": 3971843,
+        "exit_code": 1
+      }
+    ],
+    "ports": [
+      37400,
+      37401,
+      37402,
+      37403,
+      37404,
+      37405,
+      37406,
+      37407,
+      37408,
+      37409,
+      37410,
+      37411,
+      37412
+    ]
+  }
+}
