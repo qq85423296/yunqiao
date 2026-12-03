@@ -75,7 +75,7 @@ tests/quickstart_smoke.sh
 | `POST /api/rebind`（连接端） | 本地表单 | 编辑管理中心连接；先停止并备份，再重新绑定 |
 | `POST /api/unbind`（连接端） | 本地确认 | 停止同步与引擎，隔离备份当前身份；不撤销管理中心设备 |
 
-协议字段使用 snake_case；连接端本地状态保留 `frpConnected` / `engineState` 作为边界字段。
+协议字段使用 snake_case；连接端本地状态保留 `frpConnected` / `frpConnectionState` / `engineState` 作为边界字段。`/api/status` 与 `/api/health` 的 `frpConnectionState` 当前固定为 `unverified`：尚无独立、经认证的 frp 控制连接证据，legacy `frpConnected` 保持 `false`，不代表已经证实断开；`engineState=running` 只说明进程运行。UI 对显式 `unverified`、空值或未知连接枚举显示“未验证”，只有新字段缺失时才兼容旧布尔值。管理连接、引擎运行、frp 控制连接与公网外部验证分别陈述。
 
 ## 运行与验证
 

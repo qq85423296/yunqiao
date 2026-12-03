@@ -117,6 +117,19 @@
     };
     return labels[String(value || "").toLowerCase()] || missing(value);
   }
+  function frpConnectionText(status) {
+    const connectionState = get(status, "frpConnectionState", "frp_connection_state");
+    const stateProvided = status && (status.frpConnectionState !== undefined || status.frp_connection_state !== undefined);
+    if (stateProvided) {
+      switch (String(connectionState ?? "").trim().toLowerCase()) {
+        case "connected": return "已连接";
+        case "disconnected": return "未连接";
+        default: return "未验证";
+      }
+    }
+    const connected = get(status, "frpConnected", "frp_connected");
+    return connected === undefined ? "未提供" : (boolValue(connected) ? "已连接" : "未连接");
+  }
   function showToast(title, message = "", tone = "success") {
     const toast = document.createElement("div");
     toast.className = `toast ${tone}`;
@@ -283,9 +296,8 @@
   function renderBound() {
     const status = state.status;
     const managerURL = get(status, "manager_url", "managerUrl");
-    const connected = get(status, "frpConnected", "frp_connected");
     const engine = get(status, "engineState", "engine_state");
-    return `<section class="stack">${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<section class="panel manager-panel"><div class="panel-header"><div><h1>管理中心</h1><p>连接状态与地址</p></div>${managementStatus(status)}</div><div class="panel-body"><div class="manager-address"><div><span class="field-help">管理地址</span><strong class="code-value">${escapeHtml(missing(managerURL))}</strong></div><div class="row-actions manager-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(managerURL || "")}" data-label="管理中心地址" ${managerURL ? "" : "disabled"}>复制</button><button class="button button-small" data-action="open-rebind">编辑连接</button><button class="button button-small button-danger" data-action="unbind">删除绑定</button></div></div><div class="status-grid"><div class="status-item"><dt>管理连接</dt><dd>${managementStatus(status)}</dd></div><div class="status-item"><dt>frp 连接</dt><dd>${connected === undefined ? "未提供" : (boolValue(connected) ? "已连接" : "未连接")}</dd></div><div class="status-item"><dt>引擎状态</dt><dd>${escapeHtml(statusText(engine))}</dd></div></div></div></section><section class="panel"><div class="panel-header"><div><h2>公网通道</h2><p>管理中心添加的本地目标、映射后的公网地址和状态，仅读展示。</p></div></div>${renderTunnels(status)}</section></section>`;
+    return `<section class="stack">${state.notice ? `<div class="alert-banner alert-${state.notice.tone}" role="status">${icon(state.notice.tone === "success" ? "check" : "warning")}<div class="alert-body"><strong>${escapeHtml(state.notice.title)}</strong><p>${escapeHtml(state.notice.message)}</p></div></div>` : ""}<section class="panel manager-panel"><div class="panel-header"><div><h1>管理中心</h1><p>连接状态与地址</p></div>${managementStatus(status)}</div><div class="panel-body"><div class="manager-address"><div><span class="field-help">管理地址</span><strong class="code-value">${escapeHtml(missing(managerURL))}</strong></div><div class="row-actions manager-actions"><button class="button button-small" data-action="copy" data-value="${escapeHtml(managerURL || "")}" data-label="管理中心地址" ${managerURL ? "" : "disabled"}>复制</button><button class="button button-small" data-action="open-rebind">编辑连接</button><button class="button button-small button-danger" data-action="unbind">删除绑定</button></div></div><div class="status-grid"><div class="status-item"><dt>管理连接</dt><dd>${managementStatus(status)}</dd></div><div class="status-item"><dt>frp 连接</dt><dd>${frpConnectionText(status)}</dd></div><div class="status-item"><dt>引擎状态</dt><dd>${escapeHtml(statusText(engine))}</dd></div></div></div></section><section class="panel"><div class="panel-header"><div><h2>公网通道</h2><p>管理中心添加的本地目标、映射后的公网地址和状态，仅读展示。</p></div></div>${renderTunnels(status)}</section></section>`;
   }
 
   function render() {

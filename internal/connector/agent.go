@@ -330,7 +330,8 @@ func (a *Agent) Handler() http.Handler {
 			}
 			status := a.status()
 			writeLocalJSON(w, http.StatusOK, map[string]interface{}{
-				"status": "ok", "role": "connector", "frpConnected": status.FRPConnected, "engineState": status.EngineState,
+				"status": "ok", "role": "connector", "frpConnected": status.FRPConnected,
+				"frpConnectionState": status.FRPConnectionState, "engineState": status.EngineState,
 			})
 		case "/api/status":
 			if !allowLocalMethod(w, r, http.MethodGet) {
@@ -524,6 +525,7 @@ type localStatus struct {
 	LastError            string         `json:"lastError,omitempty"`
 	Channels             []LocalChannel `json:"channels"`
 	FRPConnected         bool           `json:"frpConnected"`
+	FRPConnectionState   string         `json:"frpConnectionState"`
 	EngineState          string         `json:"engineState"`
 	Version              string         `json:"version"`
 	Capabilities         []string       `json:"capabilities"`
@@ -545,8 +547,10 @@ func (a *Agent) status() localStatus {
 		managementState = "offline"
 		applyState = "idle"
 	}
+	// No authenticated frp control-connection evidence is available, so process
+	// state cannot promote frpConnectionState beyond unverified.
 	status := localStatus{
-		Bound: bound, Version: a.version, FRPConnected: false, EngineState: "not_started",
+		Bound: bound, Version: a.version, FRPConnected: false, FRPConnectionState: "unverified", EngineState: "not_started",
 		Capabilities: CurrentCapabilities(), ServiceState: "running",
 		NetworkPhase: "waiting_network", PlatformCapabilities: CurrentPlatformCapabilities(),
 		ManagementState: managementState, ApplyState: applyState, LastError: lastError,
@@ -580,7 +584,6 @@ func (a *Agent) status() localStatus {
 			status.Channels = []LocalChannel{}
 		}
 		status.EngineState = syncStatus.EngineState
-		status.FRPConnected = syncStatus.EngineState == "running"
 		status.NetworkPhase = syncStatus.NetworkPhase
 		status.PlatformCapabilities = syncStatus.PlatformCapabilities
 	}

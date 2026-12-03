@@ -224,3 +224,51 @@ func TestHTTPExchangerRequiresTimeoutAndHTTPURL(t *testing.T) {
 		t.Fatal("Exchange() accepted a non-HTTP manager URL")
 	}
 }
+
+func TestAgentRunningEngineDoesNotProveFRPConnection(t *testing.T) {
+	dataDir := t.TempDir()
+	agent, err := NewAgent(AgentConfig{DataDir: dataDir, Version: "test-version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := newRunnerForTest(t, dataDir, &fakeSyncClient{}, &fakeApplier{})
+	if err := runner.processEnvelope(context.Background(), connectorTestEnvelope(validCredentials().DeviceID, 1)); err != nil {
+		t.Fatal(err)
+	}
+	runner.setManagement(true, nil)
+	agent.credentials = validCredentials()
+	agent.bound = true
+	agent.runner = runner
+
+	recorder := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var status map[string]interface{}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["frpConnected"] != false || status["frpConnectionState"] != "unverified" {
+		t.Fatalf("running process was presented as verified frp connectivity: %s", recorder.Body.String())
+	}
+	if status["engineState"] != "running" {
+		t.Fatalf("engine process state was not preserved: %s", recorder.Body.String())
+	}
+	if status["managementConnected"] != true || status["managementState"] != "online" {
+		t.Fatalf("management state must remain independent: %s", recorder.Body.String())
+	}
+
+	healthRecorder := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(healthRecorder, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if healthRecorder.Code != http.StatusOK {
+		t.Fatalf("health returned %d: %s", healthRecorder.Code, healthRecorder.Body.String())
+	}
+	var health map[string]interface{}
+	if err := json.Unmarshal(healthRecorder.Body.Bytes(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if health["frpConnected"] != false || health["frpConnectionState"] != "unverified" || health["engineState"] != "running" {
+		t.Fatalf("health did not preserve independent process and unverified frp states: %s", healthRecorder.Body.String())
+	}
+}
