@@ -1,6 +1,6 @@
 # V03-F07 与 P0-PRIVATE 开发任务包
 
-状态：待分派；尚未有国产 AI 接收或开始实现。2026-12-03 编制。
+状态：已分派 DSH 可用实现代理，协议实验、独立 gate 与持久账本正在实现和独立复核；正式 F07/P0 未验收。2026-12-03 更新。用户已明确使用 DSH 已分配的 AI，当前执行代理实际为 OpenAI，不将模型来源作为研发阻塞。
 
 ## 任务、目标与基线
 
@@ -30,7 +30,7 @@
 
 ## 允许写入范围与分工
 
-国产 AI 负责编码、定位、测试、证据和本地逻辑提交；负责人负责规格澄清、独立复核与门禁。
+DSH 当前已分配的实现代理负责编码、定位、测试和证据，准确注明实际模型来源；负责人负责规格澄清、独立复核、门禁和本地逻辑提交。执行者可用性已获用户澄清，不再等待额外国产模型路由。
 
 - `P0-PRIVATE-01`：新增 `tests/privateaccess/` 隔离测试驱动和 `tests/fixtures/privateaccess/` 脱敏夹具；原始材料在项目忽略的临时测试区。证据新增 `docs/validation/p0-private-v072.md`。不先改正式资源/API/UI。
 - `P0-PRIVATE-02`：新增 `internal/privateaccess/` 的 gate/lease/epoch 及测试；最小接入 `internal/connector/`、`internal/frp/` 的私有实例策略和进程生命周期，不重写公共实例逻辑。
@@ -45,6 +45,8 @@
 先写可重复测试驱动与预期拒绝矩阵，再启动固定版本官方进程。至少两台 provider 的逻辑身份、两个 visitor 的逻辑身份、两套独立私有 frps 实例；记录 provider/device/client/grant/instance/endpoint/serverUser/serverName/epoch 路由表。单机多进程仅标为本地实验，不冒充两台真实设备。本地实验通过只允许进入下一阶段研发；P0 最终通过仍须两台真实 provider 和两个真实 visitor 的路由与拒绝证据，不能用逻辑身份或同机进程替代。
 
 逐项验证 visitor-only 登录、Login metadata 实际可见字段、run_id 生命周期、NewProxy 载荷与真实角色关联、原生 visitor 签名、serverUser 前缀与精确代理命名。采集实际插件事件顺序，证明“哪些字段可用、哪些不出现”，不把原始含秘密载荷提交 Git。
+
+固定版本源码研究见[协议复核](../research/frp-v072-private-protocol-review.md)：Login hook 早于原生认证及控制注册，首次 run_id 可空，不能以 hook 返回成功代表原生认证已成功；NewProxy 使用嵌套 `user.metas/user.run_id/user.user`，顶层 metas 属代理配置。无 NewVisitor 回调，NewUserConn.user 是 provider。原生 visitor 支持缺 run_id，签名不绑定 user/grant/run_id 且无时间戳新鲜度检查，故 provider user 必须非空，每个 grant 显式 `allowUsers=[专用 visitor user]`，禁止空项和 `*`；secretKey 不能替代角色/目标绑定。匿名负测必须有同帧有效 run_id 的成功正对照，目标计数按每个 recv 立即更新并在完成屏障后判定，不得用无效帧或超时漏计冒充拒绝。
 
 矩阵必须包含：正确 STCP 随机挑战成功；错 metadata/角色、错 admission、错 secretKey、错 serverUser/serverName、跨实例、visitor NewProxy、伪造 provider 注册拒绝且目标无字节；两个并发授权不串流。策略缺失、缓存到期、插件失联必须拒绝新授权行为。
 
@@ -98,8 +100,46 @@ P0-PRIVATE-01 的本地协议契约须先经独立复核通过，再开始本阶
 
 ## 分派状态与待提供资源
 
-2026-12-03 已查询授权模型路由：仅 `openai/gpt-6.1-sol`。该路由可做规划/独立复核，不能冒充国产 AI 承担实现。当前未找到可调用的国产 AI 路由，任务包尚未发送、无人认领。
+2026-12-03 用户明确“dsh 已经分配了可以使用的 ai啊”，按此使用现有 `openai/gpt-6.1-sol` 执行与独立复核，身份如实记录。已分派：`private-protocol-review`（固定版本源码研究）、`private-protocol-impl`（隔离真实协议实验）、`private-gate-impl`（独立 gate）、`private-ledger-impl`（持久账本）、`private-independent-review`（独立实验/gate 复核）。各代理写入范围隔离，集成与提交由负责人完成。
 
-下一步需提供现有国产 AI 会话/执行渠道，或配置可调用的国产模型路由；不需要提供 API Key 正文。首个接收者先执行 `P0-PRIVATE-01` 并回报基线，不同时开多个会覆盖相同文件的实现任务。
+协议实验初次交付 20 项本地检查；独立复核发现目标计数器漏计部分读取后超时的数据，已退回修复并要求重跑，修复前不通过协议门禁。gate 本地真实 socket 测试独立重复 20 轮通过，race 因缺 C 编译器未运行；账本已补充同事务幂等，仍待独立复核。均不代表 F07/P0 最终验收。
 
 真机资源另列：Linux provider、Windows amd64 visitor（F05 真机还需 Windows 11/Server 2022）、fnOS 回归设备、第二 provider/visitor、可验证实际 XTCP 直连及仅控制链路中断的网络。现阶段不要求先授权所有资源才能开始本地协议实验。
+
+## 2026-12-03 14:02 +08:00 独立复核与生产接线门禁追加
+
+本节只追加当前状态，保留上文历史分派、模型和测试数字。本节当前路由标称 `yapy/kimi-k3.1-pro`，路由标称不证明底层模型身份；不得据此改写历史执行者记录。
+
+### 主代理本轮独立证据摘要
+
+- runtime 显式文件定向测试：17 个顶层测试 × 20 轮 = **340 pass**，0 fail/skip，exit 0。
+- `internal/privateaccess` 整包：**98 pass、1 skip、0 fail**，exit 0；skip 为 Linux 上的 `TestVaultWindowsFailsClosed`。
+- `internal/manager` 整包：**70 pass、0 skip、0 fail**，exit 0。
+- `internal/persist` 最终整包：`go test -json ./internal/persist -count=5`，**55 pass（25 顶层 + 30 子测试）、0 fail/skip**，exit 0；覆盖 drop-marker 缺失但活授权/endpoint 残留时整事务回滚。
+- 全仓库最终串行测试：`go test -json -p 1 ./... -count=1 -timeout=180s`，**369 个 test pass events、2 个 test skip、0 fail**，exit 0；包级为 **15 pass + 5 个 `[no test files]` skip**。两个 test skip 是 `TestOfficialFRPIntegration` 与 `TestVaultWindowsFailsClosed`。全仓库运行时，official frp 归档缺失于默认路径 `/tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz`，因此前者跳过；这不是测试失败，也不是当时已完成真实 frp 集成。
+- official frp skip 的补充复查：主代理使用项目现有 dist 中的 `.api` 归档，按已知 SHA256 校验后提取至 `.cache`，显式设置 `YUNQIAO_FRP_ARCHIVE` 和 `YUNQIAO_FRP_DIR` 单独重跑 `TestOfficialFRPIntegration`，得 **11 pass、0 skip、0 fail，exit 0**。这仅证明现有 Linux 同机官方 frp integration 测试通过，**不代表私有 F07/P0 生产接线、双真机、Windows 或外网正式闭环通过**；全仓库原始结果仍保留上述 2 个 skip，不改写为全仓库无 skip。
+- persist 的旧版 **50 pass 是修复前旧快照，不能代表新 drop-marker 修复**，本轮只采用上述最终 55 pass。
+- 随后 `go vet ./internal/privateaccess ./internal/manager ./internal/persist` 与 `git diff --check` 组合命令 exit 0；该记录先于本次文档追加。
+- 原始事件分别位于 `.cache/review/{runtime-independent,privateaccess-independent,manager-independent,persist-final-independent,all-go-independent,official-frp-independent}.json`；缓存只作本地核对，**不提交**。详细口径见[本地实现与门禁记录](../validation/v0.3-f07-local.md)。
+
+上述为模块级结果，不是 F07/P0 完成证明。本轮浏览器、真机、外网、Windows 实际平台和 race 全部 `not_run`；历史 browser 109/109 不是本轮新跑证据。完整 `V03-F07`、`P0-PRIVATE` 仍为 `not_run`。
+
+### 当前实现边界与尚未开放的能力
+
+本轮模块改动覆盖：事务内持久化并重放原始响应、注入 clock、vault 崩溃孤儿对账、设备撤销下 provider/visitor 双向同事务 tombstone 与故障回滚、Runtime 初始/轮换 `Start` 失败的归属与终止 fence，以及 manager 测试使用 37xxx 端口。它们不构成生产数据面闭环。
+
+私有授权 API 的 **PATCH 和签名快照分页当前为 501（未实现）**。生产 engine、独立 sync、trusted policy adapter、connector 执行链路均未接通；不得宣告 `private_preview` capability 或正式验收通过。
+
+### 后续精确依赖图：T1 → T2 → T3 → T4 → T5
+
+**T1–T5 当前全部待实现。** 每项完成并留下独立证据后才能进入依赖它的下一步：
+
+| 阶段 | 必须完成的生产接线 | 通过前禁止的推断 |
+|---|---|---|
+| **T1 凭据与实例** | schema 新增 provider/visitor 独立凭据 refs；`private_relay_instances` 使用独立端口并持久化 generation；完成实例/generation/vault 对账，异常 fail closed | 不能把现有实验登记、秘密引用或公共实例当成已接线的私有实例 |
+| **T2 renderer 与执行器** | private renderer 配置 TLS endpoint；秘密通过独立 env 交给私有进程执行器；不复用 public Applier | 不能把官方配置 verify 或 renderer 纯函数测试当成真实私有进程已启动 |
+| **T3 trusted adapter / private frps** | 每次加载最新 policy；native 认证完成后才将 RunID 绑定 adapter/private frps，维持身份、目标、grant、epoch 绑定 | pre-native Login 成功不等于 native 认证成功，不等于授权已执行 |
+| **T4 sync 与租约** | 独立 sync DTO；30 秒租约、10 秒续租；先 `RecordLease` 再执行；ACK 必须认证并接通 `notifySync` | 不能把数据库 lease deadline、未认证 ACK 或旧同步封套当成源端已执行/已断流 |
+| **T5 connector 与能力** | provider 逐 grant gate/frpc；visitor 独立 frpc；本地 durable tombstone；重启 inert；全部完成后才宣告 `private_preview` capability | 不能仅停公共实例、仅写撤销状态或仅让进程在线就声称私有预览可用/撤销完成 |
+
+下一轮仍须分别记录 Go 模块测试、真实官方 frp、浏览器、真机、外网、Windows 与 race；缺失一项就保持对应 `not_run`，不得以本轮 pass 计数抵扣。经主代理独立复核后按功能边界创建本地提交；不推送、不发布，真实系统安装、服务操作和公网暴露仍须另行取得用户确认。
