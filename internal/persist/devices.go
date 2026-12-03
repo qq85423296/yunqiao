@@ -1,11 +1,14 @@
 package persist
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+
+	"yunqiao/internal/privateaccess"
 )
 
 const deviceColumns = `
@@ -37,8 +40,9 @@ func (s *Store) LoadDevices() ([]Device, error) {
 
 // RevokeDevice creates a permanent tombstone, increments the epoch and desired
 // revision once, disables future starts and erases reusable device credentials.
-// It records stop_pending; an external lifecycle owner must perform and attest
-// any real relay process stop.
+// A colocated private ledger is revoked in the same transaction, including when
+// the public device is already revoked. It records stop_pending; an external
+// lifecycle owner must perform and attest any real relay process stop.
 func (s *Store) RevokeDevice(deviceID string, now time.Time, audit AuditEntry) (Device, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -65,6 +69,9 @@ func (s *Store) RevokeDevice(deviceID string, now time.Time, audit AuditEntry) (
 	if device.Status == "revoked" && device.StartDisabled && device.ControlRevoked {
 		audit.Revision = device.DesiredRevision
 		audit.Result = "noop"
+		if err := revokePrivateDeviceTx(tx, device.DeviceID, now.UTC()); err != nil {
+			return Device{}, err
+		}
 		if err := appendAuditTx(tx, audit); err != nil {
 			return Device{}, err
 		}
@@ -103,12 +110,47 @@ func (s *Store) RevokeDevice(deviceID string, now time.Time, audit AuditEntry) (
 		deviceID); err != nil {
 		return Device{}, err
 	}
+	if err := revokePrivateDeviceTx(tx, device.DeviceID, now.UTC()); err != nil {
+		return Device{}, err
+	}
 	audit.Revision = device.DesiredRevision
 	audit.Result = "success"
 	if err := appendAuditTx(tx, audit); err != nil {
 		return Device{}, err
 	}
 	return device, tx.Commit()
+}
+
+// revokePrivateDeviceTx preserves standalone persist databases only when all
+// private-ledger objects are absent. A missing marker with residual private
+// state, or any error after a valid marker is found, fails the whole transaction.
+func revokePrivateDeviceTx(tx *sql.Tx, deviceID string, now time.Time) error {
+	var privateObjectsExist, schemaExists bool
+	if err := tx.QueryRow(`SELECT
+		EXISTS(SELECT 1 FROM sqlite_master WHERE name IN (
+			'private_ledger_schema',
+			'private_services',
+			'access_grants',
+			'private_ledger_operations',
+			'private_ledger_evidence',
+			'private_ledger_leases',
+			'private_ledger_device_tombstones',
+			'private_experimental_endpoints'
+		)),
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'private_ledger_schema')`).Scan(
+		&privateObjectsExist, &schemaExists); err != nil {
+		return fmt.Errorf("check private ledger schema: %w", err)
+	}
+	if !privateObjectsExist {
+		return nil
+	}
+	if !schemaExists {
+		return errors.New("private ledger schema marker missing or invalid while private objects remain")
+	}
+	if err := privateaccess.RevokeDeviceInTx(context.Background(), tx, deviceID, now); err != nil {
+		return fmt.Errorf("revoke private device in transaction: %w", err)
+	}
+	return nil
 }
 
 // DeleteDevice removes a revoked device and its relay allocation permanently.

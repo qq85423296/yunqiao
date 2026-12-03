@@ -30,7 +30,18 @@ type Ledger struct {
 }
 
 func OpenLedger(path string) (*Ledger, error) {
-	if path == "" {
+	return openLedger(path, time.Now)
+}
+
+// OpenLedgerWithClock injects the ledger clock during construction. The clock
+// cannot be replaced after opening, so persistence and leases share one time
+// source from their first operation.
+func OpenLedgerWithClock(path string, now func() time.Time) (*Ledger, error) {
+	return openLedger(path, now)
+}
+
+func openLedger(path string, now func() time.Time) (*Ledger, error) {
+	if path == "" || now == nil {
 		return nil, ErrLedgerInvalid
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -52,7 +63,7 @@ func OpenLedger(path string) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := openLedgerDB(db, true)
+	s, err := openLedgerDBWithClock(db, true, now)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -68,9 +79,16 @@ func OpenLedgerDB(db *sql.DB) (*Ledger, error) {
 	return openLedgerDB(db, false)
 }
 func openLedgerDB(db *sql.DB, owns bool) (*Ledger, error) {
+	return openLedgerDBWithClock(db, owns, time.Now)
+}
+
+func openLedgerDBWithClock(db *sql.DB, owns bool, now func() time.Time) (*Ledger, error) {
+	if db == nil || now == nil {
+		return nil, ErrLedgerInvalid
+	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	s := &Ledger{db: db, owns: owns, now: time.Now, deadlines: make(map[string]time.Time), leases: make(map[string]ledgerLease)}
+	s := &Ledger{db: db, owns: owns, now: now, deadlines: make(map[string]time.Time), leases: make(map[string]ledgerLease)}
 	conn, err := db.Conn(context.Background())
 	if err != nil {
 		return nil, err
@@ -109,7 +127,7 @@ func migrateLedger(conn *sql.Conn) error {
 	if err := conn.QueryRowContext(ctx, `SELECT count(*), coalesce(max(version),0) FROM private_ledger_schema`).Scan(&count, &version); err != nil {
 		return err
 	}
-	if count > 1 || version < 0 || version > 3 {
+	if count > 1 || version < 0 || version > 4 {
 		return fmt.Errorf("unsupported ledger schema version %d", version)
 	}
 	if version == 0 {
@@ -150,6 +168,18 @@ func migrateLedger(conn *sql.Conn) error {
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE private_ledger_schema SET version=3`); err != nil {
 			return err
+		}
+	}
+	if version < 4 {
+		for _, q := range []string{
+			`CREATE TABLE private_experimental_endpoints (role TEXT NOT NULL CHECK(role IN ('provider','visitor')), device_id TEXT NOT NULL, client_id TEXT NOT NULL, owner_id TEXT NOT NULL, private_preview INTEGER NOT NULL, experimental INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(role,device_id,client_id))`,
+			`CREATE UNIQUE INDEX private_endpoint_provider ON private_experimental_endpoints(device_id) WHERE role='provider'`,
+			`CREATE UNIQUE INDEX private_endpoint_visitor ON private_experimental_endpoints(client_id) WHERE role='visitor'`,
+			`UPDATE private_ledger_schema SET version=4`,
+		} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
