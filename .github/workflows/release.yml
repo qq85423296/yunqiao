@@ -80,3 +80,13 @@ jobs:
             dist/yunqiao-connector-fnos-amd64.fpk
             dist/yunqiao-connector-fnos-arm64.fpk
             dist/SHA256SUMS
+      - name: Sync release and assets to the Gitee mirror
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "GITEE_ACCESS_TOKEN is not configured; skipping the Gitee mirror sync."
+            exit 0
+          fi
+          scripts/sync-gitee-release.sh "${{ github.ref_name }}" dist
