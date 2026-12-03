@@ -20,8 +20,17 @@ request() {
     curl -fsS --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 "$@"
 }
 
-if release_json=$(request "${gitee_api}/releases/tags/${tag}" 2>/dev/null); then
-    release_id=$(printf '%s' "$release_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+# Gitee answers 200 with a `null` body when the tag has no release, so decide
+# by reading the id instead of trusting the HTTP status alone.
+release_id=$(request "${gitee_api}/releases/tags/${tag}" 2>/dev/null \
+    | python3 -c 'import json,sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = None
+print(data.get("id") if isinstance(data, dict) else "") if isinstance(data, dict) else print("")' \
+    | tail -n 1)
+if [ -n "${release_id}" ]; then
     echo "Gitee release ${tag} already exists (id ${release_id})."
 else
     github_headers=()
@@ -44,7 +53,10 @@ echo "Gitee release page: https://gitee.com/${gitee_repo}/releases/tag/${tag}"
 
 attached_names() {
     request "${gitee_api}/releases/${release_id}" \
-        | python3 -c 'import json,sys; print("\n".join(asset["name"] for asset in json.load(sys.stdin).get("assets", [])))'
+        | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+for asset in (data.get("assets") or []):
+    print(asset.get("name") or "")'
 }
 
 for asset in \
@@ -69,8 +81,8 @@ done
 
 request "${gitee_api}/releases/${release_id}" | python3 -c '
 import json,sys
-release = json.load(sys.stdin)
-assets = release.get("assets", [])
+release = json.load(sys.stdin) or {}
+assets = release.get("assets") or []
 print("Gitee release %s now lists %d assets:" % (release.get("tag_name"), len(assets)))
 for asset in assets:
     print(" -", asset.get("name"))
