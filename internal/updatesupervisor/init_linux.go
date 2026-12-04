@@ -82,7 +82,15 @@ func Init(ctx context.Context, cfg Config, options InitOptions) (returnErr error
 	if err := ensureChildDirectory(cfg.DataDir, cfg, true); err != nil {
 		return err
 	}
-	if err := ensureChildDirectory(filepath.Join(cfg.DataDir, "run"), cfg, true); err != nil {
+	dataRoot, err := openDataAnchorWithoutRun(cfg)
+	if err != nil {
+		return err
+	}
+	if err := ensureAnchoredRunBase(dataRoot, cfg); err != nil {
+		_ = dataRoot.Close()
+		return err
+	}
+	if err := dataRoot.Close(); err != nil {
 		return err
 	}
 	record, err := installCandidate(ctx, cfg, candidate, options.PackagePath, key, now)

@@ -323,13 +323,44 @@ func validateAnchoredChildDirectory(root *os.Root, name string, cfg Config) erro
 	return nil
 }
 
-func openDataAnchor(cfg Config) (*os.Root, error) {
+func openDataAnchorWithoutRun(cfg Config) (*os.Root, error) {
 	root, err := os.OpenRoot(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	if err := validateAnchoredChildDirectory(root, ".", cfg); err != nil {
 		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func ensureAnchoredRunBase(root *os.Root, cfg Config) error {
+	info, err := root.Lstat("run")
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := root.Mkdir("run", 0o700); err != nil {
+			return err
+		}
+	} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		// Reject before Chown/Chmod can perform even an anchored operation on a
+		// replacement. Absolute/external symlink targets are never followed.
+		return fmt.Errorf("bootstrap run base must be a real directory")
+	}
+	if err := root.Lchown("run", cfg.ChildUID, cfg.ChildGID); err != nil {
+		return err
+	}
+	if err := root.Chmod("run", 0o700); err != nil {
+		return err
+	}
+	return validateAnchoredChildDirectory(root, "run", cfg)
+}
+
+func openDataAnchor(cfg Config) (*os.Root, error) {
+	root, err := openDataAnchorWithoutRun(cfg)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateAnchoredChildDirectory(root, "run", cfg); err != nil {
