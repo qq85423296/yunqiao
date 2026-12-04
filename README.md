@@ -20,41 +20,13 @@ M1 的历史范围是 HTTP 通道。后续 TCP、Windows 和其他能力的实�
 
 已确认的长期范围覆盖应用访问、P2P/虚拟组网、桌面协助、文件与数据、设备操作、成员协作、全平台、多中转与自动化。开发入口为[长期路线与执行索引](docs/planning/00-长期路线与执行索引.md)，包含逐版本功能规格、对标来源、依赖、接口和验收追踪。规划中的后续能力按各项验收证据确认完成。多角色规划、开发分派和独立验收使用[多角色协作任务说明](docs/planning/14-多角色协作任务说明.md)。
 
-## 一键安装管理中心
+## 签名自动更新
 
-安装脚本自动识别 amd64/arm64，优先通过 Gitee 国内源下载对应 Release，核对 SHA256 并执行 `start.sh`。安装与更新是同一条命令：再次运行会自动检测新版本，显示更新日志，确认后停止旧实例并保留数据目录完成升级：
+Linux 管理中心/连接端的 amd64、arm64 四种安装包提供**显式 opt-in** 的签名自动更新接入；默认不启用，也不再提供远程脚本管道一键安装或重复运行即覆盖更新的命令。
 
-```sh
-curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash
-```
+首次启用需要独立受信的 supervisor、管理员已核对的 Ed25519 公钥，以及同一 Release 的安装包、签名 manifest 和 detached signature。初始化与启动分开执行，使用全新 Root 和外置 DataDir；旧服务仍在运行时初始化会失败，脚本不会自动停止旧服务。
 
-也可以使用 GitHub 获取同一个安装脚本：
-
-```sh
-curl -fsSL -H 'Accept: application/vnd.github.raw+json' -H 'User-Agent: yunqiao-installer' https://api.github.com/repos/qq85423296/yunqiao/contents/scripts/install-manager.sh | sudo bash
-```
-
-默认安装到 `/opt/yunqiao`（提示时直接回车确认，或输入自定义路径）。可覆盖：
-
-```sh
-YUNQIAO_INSTALL_DIR=/www/wwwroot/yunqiao    # 跳过路径提示
-YUNQIAO_VERSION=v0.1.5                      # 固定版本，默认自动最新
-YUNQIAO_YES=1                               # 跳过交互确认（适合无人值守）
-```
-
-启动后直接打开管理中心首页：
-
-```text
-http://你的服务器地址:37000
-```
-
-首次设置管理员密码和管理中心地址。密码由用户决定，非空即可；使用 SHA-256 预摘要和 bcrypt 哈希保存。
-
-停止当前安装：
-
-```sh
-/opt/yunqiao/yunqiao-manager-linux-amd64/stop.sh
-```
+部署、权限边界和旧数据人工迁移流程见[签名自动更新文档](docs/deployment/automatic-updates.md)。当前接入代码和模板不代表签名 Release 已在 Gitee/GitHub 双源发布或真实升级已验收；fnOS 不在此自动更新路径。旧 `scripts/install-manager.sh` 仅保留安全提示并非零退出。
 
 ## 手动下载
 
@@ -106,15 +78,34 @@ sh -n packaging/start.sh
 sh -n packaging/stop.sh
 ```
 
-发行构建：
+发行构建必须显式绑定不可变版本标签、全局单调递增序列和真实提交；以下版本与序列是占位示例，不能直接当作已发布版本：
 
 ```sh
 export GO_BIN=/path/to/go
 export FRP_AMD64_ARCHIVE=/absolute/path/frp_0.72.0_linux_amd64.tar.gz
 export FRP_ARM64_ARCHIVE=/absolute/path/frp_0.72.0_linux_arm64.tar.gz
+export YUNQIAO_RELEASE_VERSION=vX.Y.Z
+export YUNQIAO_RELEASE_SEQUENCE=1  # 示例：替换为未使用过的单调递增序列
+export YUNQIAO_RELEASE_COMMIT="$(git rev-parse HEAD)"
 scripts/build_release.sh
 python3 tests/package_release.py
 ```
+
+签名是发布负责人的独立显式步骤，私钥必须为本地 `0600` PKCS8 Ed25519 文件：
+
+```sh
+export YUNQIAO_ROLLBACK_SAFE=false  # 仅在人工确认数据兼容和可回滚后改为 true
+go run ./cmd/yunqiao-release-sign \
+  -version "$YUNQIAO_RELEASE_VERSION" \
+  -release-seq "$YUNQIAO_RELEASE_SEQUENCE" \
+  -commit "$YUNQIAO_RELEASE_COMMIT" \
+  -dist dist \
+  -key-file /absolute/path/reviewed-ed25519-pkcs8-0600.pem \
+  -rollback-safe="$YUNQIAO_ROLLBACK_SAFE"
+python3 tests/package_release.py --signed-artifacts-only
+```
+
+`-rollback-safe` 是维护者对数据兼容与回滚安全的人工断言，签名 CLI 不能自动证明该事实；未核实时必须保持 `false`。构建、签名和结构检查都不等于发布完成，Gitee/GitHub 双端仍需同步并回读相同版本、资产和签名元数据。
 
 CI 会下载并校验官方 frp v0.72.0，再运行 Go、JavaScript、Shell 和发行包检查。fixture、浏览器测试和真实 frp/fnOS 验证分别记录，不能互相替代。
 

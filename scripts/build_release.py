@@ -186,6 +186,8 @@ def build_linux_package(root: Path, dist: Path, role: str, arch: str, archive: P
     stage.mkdir()
     copy_file(dist / f"go/linux-{arch}/yunqiao-{role}", stage / f"bin/yunqiao-{role}", 0o755)
     verify_elf(stage / f"bin/yunqiao-{role}", arch)
+    copy_file(dist / f"go/linux-{arch}/yunqiao-supervisor", stage / "bin/yunqiao-supervisor", 0o755)
+    verify_elf(stage / "bin/yunqiao-supervisor", arch)
     extract_frp(archive, arch, engine, stage / f"bin/{engine}", 0o755)
     verify_elf(stage / f"bin/{engine}", arch)
 
@@ -193,6 +195,7 @@ def build_linux_package(root: Path, dist: Path, role: str, arch: str, archive: P
     copy_file(role_files / "install.sh", stage / "scripts/install.sh", 0o755)
     copy_file(role_files / "run.sh", stage / "scripts/run.sh", 0o755)
     copy_file(role_files / f"yunqiao-{role}.service", stage / f"systemd/yunqiao-{role}.service")
+    copy_file(root / f"packaging/autoupdate/yunqiao-{role}-autoupdate.service", stage / f"systemd/yunqiao-{role}-autoupdate.service")
     copy_file(role_files / f"{role}.env.example", stage / f"config/{role}.env.example")
     if role == "manager":
         copy_file(root / "packaging/quickstart.sh", stage / "quickstart.sh", 0o755)
@@ -229,6 +232,11 @@ def build_fnos_connector(root: Path, dist: Path, arch: str, archive: Path, tempo
     if len(re.findall(r"(?m)^platform\s*=\s*x86\s*$", source_manifest)) != 1:
         raise RuntimeError("fnOS manifest platform template is missing or ambiguous")
     manifest = re.sub(r"(?m)^platform\s*=\s*x86\s*$", platform_line, source_manifest, count=1, flags=re.M)
+    release_version = RELEASE_VERSION.removeprefix("v")
+    version_line = f"version               = {release_version}"
+    if len(re.findall(r"(?m)^version\s*=\s*\S+\s*$", manifest)) != 1:
+        raise RuntimeError("fnOS manifest version template is missing or ambiguous")
+    manifest = re.sub(r"(?m)^version\s*=\s*\S+\s*$", version_line, manifest, count=1, flags=re.M)
     (outer / "manifest").write_text(manifest, encoding="utf-8")
     (outer / "manifest").chmod(0o644)
 
@@ -268,6 +276,8 @@ def main() -> int:
     parser.add_argument("--arm64-archive", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
+    if RELEASE_VERSION != "dev" and re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", RELEASE_VERSION) is None:
+        raise RuntimeError("formal release version must use strict stable vX.Y.Z without leading zeroes")
     dist = root / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     archives = {"amd64": args.amd64_archive.resolve(), "arm64": args.arm64_archive.resolve()}

@@ -13,18 +13,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
           cache: true
+      - name: Validate signed release inputs and immutable tag
+        shell: bash
+        env:
+          YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM: ${{ secrets.YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM }}
+          YUNQIAO_RELEASE_SEQUENCE: ${{ vars.YUNQIAO_RELEASE_SEQUENCE }}
+          YUNQIAO_ROLLBACK_SAFE: ${{ vars.YUNQIAO_ROLLBACK_SAFE }}
+          GITEE_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM:?YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM is required}"
+          : "${YUNQIAO_RELEASE_SEQUENCE:?YUNQIAO_RELEASE_SEQUENCE is required}"
+          : "${GITEE_TOKEN:?GITEE_ACCESS_TOKEN is required; dual-source publication cannot be skipped}"
+          case "${YUNQIAO_ROLLBACK_SAFE:-false}" in true|false|'') ;; *) echo 'YUNQIAO_ROLLBACK_SAFE must be true or false' >&2; exit 1;; esac
+          test "$GITHUB_REF_TYPE" = tag
+          head_commit=$(git rev-parse HEAD)
+          tag_commit=$(git rev-parse "${GITHUB_REF}^{commit}")
+          test -n "$head_commit" && test "$head_commit" = "$tag_commit"
+          python3 - "$YUNQIAO_RELEASE_SEQUENCE" <<'PY'
+          import re
+          import sys
+          value = sys.argv[1]
+          assert re.fullmatch(r'[0-9]+', value) and 1 <= int(value) <= 9223372036854775807, 'release sequence must be in 1..MaxInt64'
+          PY
       - name: Download and verify official frp archives
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/yunqiao-frp-v0.72.0
           base='https://github.com/fatedier/frp/releases/download/v0.72.0'
           curl -fsSL "$base/frp_0.72.0_linux_amd64.tar.gz" -o /tmp/frp_0.72.0_linux_amd64.tar.gz
-          cp /tmp/frp_0.72.0_linux_amd64.tar.gz /tmp/yunqiao-frp-v0.72.0/frp_linux_amd64.tar.gz
           curl -fsSL "$base/frp_0.72.0_linux_arm64.tar.gz" -o /tmp/frp_0.72.0_linux_arm64.tar.gz
           echo 'daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804  /tmp/frp_0.72.0_linux_amd64.tar.gz' | sha256sum -c -
           echo '02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf  /tmp/frp_0.72.0_linux_arm64.tar.gz' | sha256sum -c -
@@ -34,9 +57,34 @@ jobs:
           FRP_AMD64_ARCHIVE: /tmp/frp_0.72.0_linux_amd64.tar.gz
           FRP_ARM64_ARCHIVE: /tmp/frp_0.72.0_linux_arm64.tar.gz
           YUNQIAO_RELEASE_VERSION: ${{ github.ref_name }}
+          YUNQIAO_RELEASE_SEQUENCE: ${{ vars.YUNQIAO_RELEASE_SEQUENCE }}
         run: |
           set -o pipefail
-          (scripts/build_release.sh && python3 tests/package_release.py) 2>&1 | tee build.log
+          (scripts/build_release.sh && python3 tests/package_release.py --structure-only) 2>&1 | tee build.log
+      - name: Sign and self-verify six-asset update manifest
+        shell: bash
+        env:
+          YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM: ${{ secrets.YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM }}
+          YUNQIAO_RELEASE_SEQUENCE: ${{ vars.YUNQIAO_RELEASE_SEQUENCE }}
+          YUNQIAO_ROLLBACK_SAFE: ${{ vars.YUNQIAO_ROLLBACK_SAFE }}
+        run: |
+          set -euo pipefail
+          key_file=$(mktemp /tmp/yunqiao-release-signing-key.XXXXXX)
+          cleanup_key() { rm -f -- "$key_file"; }
+          trap cleanup_key EXIT INT TERM
+          chmod 0600 "$key_file"
+          printf '%s\n' "$YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM" >"$key_file"
+          go build -trimpath -o /tmp/yunqiao-release-sign ./cmd/yunqiao-release-sign
+          rollback_safe=false
+          if [ "${YUNQIAO_ROLLBACK_SAFE:-false}" = true ]; then rollback_safe=true; fi
+          /tmp/yunqiao-release-sign \
+            -version "$GITHUB_REF_NAME" \
+            -release-seq "$YUNQIAO_RELEASE_SEQUENCE" \
+            -commit "$(git rev-parse HEAD)" \
+            -dist dist \
+            -key-file "$key_file" \
+            -rollback-safe="$rollback_safe"
+          python3 tests/package_release.py --signed-artifacts-only
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
@@ -44,34 +92,24 @@ jobs:
           name: build-log
           path: build.log
           retention-days: 3
-      - name: Publish failure diagnostics
-        if: failure()
+      - name: Publish release, signed metadata and platform packages
         uses: softprops/action-gh-release@v2
         with:
-          name: Yunqiao M1
-          body: |
-            Build diagnostics for v0.1.0. This log contains no administrator credentials.
-          files: build.log
-      - name: Publish release and platform packages
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Yunqiao M1
+          name: Yunqiao ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          target_commitish: ${{ github.sha }}
           body: |
-            ## Yunqiao M1
+            ## Yunqiao ${{ github.ref_name }}
 
-            - Linux manager and connector packages for amd64/arm64.
-            - fnOS connector FPK for amd64/arm64.
-            - Official frp v0.72.0 with SHA256 verification.
-            - First-run password setup, HTTP tunnels, multi-port mapping, diagnostics, local backups and custom Chinese 404 pages.
+            - Linux manager and connector packages for amd64/arm64, including the same-version update supervisor.
+            - fnOS connector FPK for amd64/arm64; these remain unsigned community test packages, not native signed production FPK releases.
+            - Official frp v0.72.0 with locked SHA256 verification.
+            - Six package hashes in SHA256SUMS plus an Ed25519-signed update manifest and raw 64-byte detached signature.
+            - Automatic update remains gated by the manifest's maintainer-reviewed rollback_safe compatibility attestation.
 
-            Unsigned FPK files are community test packages, not signed production releases.
-
-            Install the manager:
-
-            ```sh
-            curl -fsSL https://gitee.com/zhpjuyun/yunqiao/raw/main/scripts/install-manager.sh | sudo bash
-            ```
+            The release job verifies identical tag commit, signed metadata and all nine assets on GitHub and Gitee before it can succeed.
           files: |
             dist/yunqiao-manager-linux-amd64.tar.gz
             dist/yunqiao-manager-linux-arm64.tar.gz
@@ -80,13 +118,12 @@ jobs:
             dist/yunqiao-connector-fnos-amd64.fpk
             dist/yunqiao-connector-fnos-arm64.fpk
             dist/SHA256SUMS
-      - name: Sync release and assets to the Gitee mirror
+            dist/update-manifest.json
+            dist/update-manifest.sig
+      - name: Sync and read back identical GitHub and Gitee releases
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${GITEE_TOKEN:-}" ]; then
-            echo "GITEE_ACCESS_TOKEN is not configured; skipping the Gitee mirror sync."
-            exit 0
-          fi
           scripts/sync-gitee-release.sh "${{ github.ref_name }}" dist

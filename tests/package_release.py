@@ -83,6 +83,8 @@ def check_no_temp_name(name: str) -> None:
 def test_required_sources() -> None:
     required = [
         "scripts/build_release.sh", "scripts/build_release.py", "tests/package_release.py",
+        "cmd/yunqiao-release-sign/main.go", "cmd/yunqiao-release-sign/packages.go",
+        "packaging/autoupdate/yunqiao-manager-autoupdate.service", "packaging/autoupdate/yunqiao-connector-autoupdate.service",
         "packaging/common/LICENSE", "packaging/common/NOTICE", "packaging/quickstart.sh", "packaging/start.sh", "packaging/stop.sh", "scripts/install-manager.sh",
         "packaging/fnos-connector/manifest", "packaging/fnos-connector/ICON.PNG",
         "packaging/fnos-connector/ICON_256.PNG", "packaging/fnos-connector/config/privilege",
@@ -115,6 +117,8 @@ def test_script_syntax() -> None:
         require(result.returncode == 0, f"shell syntax failed for {script}: {result.stderr}")
     for script in (ROOT / "scripts/build_release.py", ROOT / "tests/package_release.py"):
         ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    result = subprocess.run(["/bin/bash", "-n", str(ROOT / "scripts/sync-gitee-release.sh")], capture_output=True, text=True)
+    require(result.returncode == 0, f"bash syntax failed for Gitee sync: {result.stderr}")
 
 
 def test_locked_archives_and_fail_closed() -> None:
@@ -127,6 +131,12 @@ def test_locked_archives_and_fail_closed() -> None:
     require('SKIP_BUILD:-0' in shell and '--structure-only' in shell, "SKIP_BUILD=1 structure path missing")
     require("sha256sum" in shell and "TemporaryDirectory" in builder, "hashing or secure temporary directory missing")
     require("curl" not in shell and "wget" not in shell, "build must not download inputs")
+    require("yunqiao-supervisor" in shell, "Linux release build must compile the supervisor")
+    for linked in ("buildinfo.Version", "buildinfo.Commit", "buildinfo.ReleaseSeq"):
+        require(linked in shell, f"release identity injection missing: {linked}")
+    require("UNSIGNED DEVELOPMENT BUILD" in shell, "local development artifacts must be explicitly unsigned")
+    require("bin/yunqiao-supervisor" in builder and "systemd/yunqiao-{role}-autoupdate.service" in builder, "Linux package supervisor or unit is missing")
+    require("RELEASE_VERSION.removeprefix" in builder, "fnOS outer version must be derived from the release version")
     env = os.environ.copy()
     env.pop("FRP_AMD64_ARCHIVE", None)
     env.pop("FRP_ARM64_ARCHIVE", None)
@@ -136,10 +146,134 @@ def test_locked_archives_and_fail_closed() -> None:
     require("FRP_AMD64_ARCHIVE" in result.stderr and "never implicit" in result.stderr, "missing-archive error is not explicit")
 
 
+def test_release_signing_and_publication_contract() -> None:
+    signer = (ROOT / "cmd/yunqiao-release-sign/main.go").read_text(encoding="utf-8")
+    require("autoupdate.VerifyManifest" in signer and "ed25519.Sign" in signer, "signed release must self-verify with the shared core")
+    require("O_EXCL" in signer and "rollback-safe" in signer, "signature output overwrite and rollback attestation policy missing")
+    require("GenerateKey" not in signer, "production signer must never generate keys")
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    sync = (ROOT / "scripts/sync-gitee-release.sh").read_text(encoding="utf-8")
+    assets = [f"yunqiao-{role}-linux-{arch}.tar.gz" for role in ("manager", "connector") for arch in ARCHIVE_LOCKS]
+    assets += [f"yunqiao-connector-fnos-{arch}.fpk" for arch in ARCHIVE_LOCKS]
+    assets += ["SHA256SUMS", "update-manifest.json", "update-manifest.sig"]
+    for name in assets:
+        require(name in workflow and name in sync, f"release pipeline does not handle {name}")
+    require("YUNQIAO_RELEASE_SIGNING_KEY_PKCS8_PEM" in workflow and "YUNQIAO_RELEASE_SEQUENCE" in workflow, "release signing inputs are not explicit")
+    require("YUNQIAO_ROLLBACK_SAFE" in workflow, "release rollback compatibility attestation is not explicit")
+    require("skipping the Gitee mirror sync" not in workflow, "Gitee sync must fail rather than silently skip")
+    require("target_commitish=main" not in sync, "Gitee release must not float on main")
+    require("cmp -s" in sync and "sha256sum" in sync, "dual-source readback must compare bytes and digests")
+    require("overwrite_files: false" in workflow and "fail_on_unmatched_files: true" in workflow, "GitHub publication must not overwrite or silently miss assets")
+
+
 def test_no_temporary_sources() -> None:
     for path in list(PACKAGING.rglob("*")) + [ROOT / "scripts/build_release.sh", ROOT / "scripts/build_release.py", Path(__file__)]:
         check_no_temp_name(str(path.relative_to(ROOT)))
         require(not path.is_symlink(), f"source symlink is not allowed: {path}")
+
+
+def test_sync_release_mock() -> None:
+    """Exercise public readback and fail-closed resume without any network."""
+    package_names = [f"yunqiao-{role}-linux-{arch}.tar.gz" for role in ("manager", "connector") for arch in ARCHIVE_LOCKS]
+    package_names += [f"yunqiao-connector-fnos-{arch}.fpk" for arch in ARCHIVE_LOCKS]
+    asset_names = package_names + ["SHA256SUMS", "update-manifest.json", "update-manifest.sig"]
+    with tempfile.TemporaryDirectory(prefix="yunqiao-release-sync-test-") as temporary_name:
+        temporary = Path(temporary_name)
+        dist = temporary / "dist"
+        dist.mkdir()
+        assets = []
+        checksum_rows = []
+        for name in package_names:
+            role = "manager" if name.startswith("yunqiao-manager") else "connector"
+            goos = "fnos" if name.endswith(".fpk") else "linux"
+            arch = "arm64" if "-arm64." in name else "amd64"
+            payload = ("fixture:" + name).encode("utf-8")
+            (dist / name).write_bytes(payload)
+            digest = sha256_bytes(payload)
+            schema = "manager-m1-http-tcp-private-ledger-6" if role == "manager" else "connector-local-state-syncmodel-1-credential-1"
+            assets.append({"name": name, "role": role, "os": goos, "arch": arch, "sha256": digest, "size": len(payload), "data_schema": schema, "rollback_safe": False})
+            checksum_rows.append(f"{digest}  {name}")
+        (dist / "SHA256SUMS").write_text("\n".join(checksum_rows) + "\n", encoding="utf-8")
+        commit = "a" * 40
+        manifest = {"schema": 1, "app": "yunqiao", "version": "v1.2.3", "release_seq": 7, "channel": "stable", "published_at": "2026-12-04T03:00:00Z", "expires_at": "2027-01-03T03:00:00Z", "commit": commit, "assets": assets}
+        (dist / "update-manifest.json").write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+        (dist / "update-manifest.sig").write_bytes(bytes(range(64)))
+        mock_bin = temporary / "bin"
+        mock_bin.mkdir()
+        log = temporary / "requests.jsonl"
+        mock_curl = r'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+urls = [arg for arg in args if arg.startswith("https://")]
+if len(urls) != 1:
+    raise SystemExit(90)
+url = urls[0]
+dist = pathlib.Path(os.environ["FIXTURE_DIST"])
+log = pathlib.Path(os.environ["FIXTURE_LOG"])
+post = "-X" in args and args[args.index("-X") + 1] == "POST"
+with log.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"url": url, "post": post, "token_on_download": "/releases/download/" in url and any("fixture-github-token" in arg for arg in args)}) + "\n")
+if post:
+    raise SystemExit(91)  # These resumable fixtures must not need an upload.
+output = None
+if "-o" in args:
+    output = pathlib.Path(args[args.index("-o") + 1])
+def emit(payload):
+    if output is not None:
+        output.write_bytes(payload)
+    else:
+        sys.stdout.buffer.write(payload)
+    if "-w" in args:
+        sys.stdout.write("200")
+def release():
+    records = []
+    for name in os.environ["FIXTURE_ASSETS"].split("\n"):
+        if not name:
+            continue
+        path = dist / name
+        size = path.stat().st_size
+        if name == os.environ.get("FIXTURE_BAD_ASSET"):
+            size = 0  # Force the content check rather than an early size-only rejection.
+        records.append({"name": name, "size": size})
+    return {"id": 123, "tag_name": "v1.2.3", "name": "Yunqiao v1.2.3", "body": "fixture", "draft": False, "prerelease": False, "assets": records}
+if "/releases/download/" in url:
+    name = url.rsplit("/", 1)[-1]
+    payload = (dist / name).read_bytes()
+    if name == os.environ.get("FIXTURE_BAD_ASSET") and "gitee.com/" in url:
+        payload = b"stale-remote-content"
+    emit(payload)
+elif "/commits/" in url:
+    emit(json.dumps({"sha": os.environ["FIXTURE_COMMIT"]}).encode())
+elif "api.github.com/" in url and "/releases/tags/" in url or "gitee.com/api" in url and "/releases/" in url:
+    emit(json.dumps(release()).encode())
+else:
+    raise SystemExit(92)
+'''
+        curl_path = mock_bin / "curl"
+        curl_path.write_text(mock_curl, encoding="utf-8")
+        curl_path.chmod(0o755)
+        environment = os.environ.copy()
+        environment.update({
+            "PATH": str(mock_bin) + os.pathsep + os.environ.get("PATH", ""),
+            "GITEE_TOKEN": "fixture-gitee-token",
+            "GITHUB_TOKEN": "fixture-github-token",
+            "FIXTURE_DIST": str(dist),
+            "FIXTURE_LOG": str(log),
+            "FIXTURE_COMMIT": commit,
+            "FIXTURE_ASSETS": "\n".join(asset_names),
+        })
+        command = ["/bin/bash", str(ROOT / "scripts/sync-gitee-release.sh"), "v1.2.3", str(dist)]
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        require(result.returncode == 0, f"mock dual-source readback failed: {result.stdout}{result.stderr}")
+        requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        require(requests and not any(request["post"] or request["token_on_download"] for request in requests), "readback unexpectedly uploaded or leaked token")
+        require("Verified signed release v1.2.3" in result.stdout, "final dual-source evidence missing")
+
+        environment["FIXTURE_BAD_ASSET"] = "update-manifest.sig"
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        require(result.returncode != 0 and "refusing to overwrite" in result.stderr, "same-name stale asset was not rejected")
+        requests = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        require(not any(request["post"] for request in requests), "stale same-name asset triggered an overwrite/upload")
 
 
 def test_fnos_manifest_and_privilege() -> None:
@@ -288,8 +422,8 @@ def check_linux_artifact(role: str, arch: str) -> None:
         engine = "frps" if role == "manager" else "frpc"
         expected = {
             "LICENSE", "NOTICE", "LICENSE.frp", "FRP_ARCHIVE_SHA256", "yunqiao-version",
-            f"bin/yunqiao-{role}", f"bin/{engine}", f"config/{role}.env.example",
-            "scripts/install.sh", "scripts/run.sh", f"systemd/yunqiao-{role}.service", "web/index.html", "web/styles.css", "web/app.js",
+            f"bin/yunqiao-{role}", f"bin/{engine}", "bin/yunqiao-supervisor", f"config/{role}.env.example",
+            "scripts/install.sh", "scripts/run.sh", f"systemd/yunqiao-{role}.service", f"systemd/yunqiao-{role}-autoupdate.service", "web/index.html", "web/styles.css", "web/app.js",
         }
         actual = {name[len(prefix) + 1:] for name, member in members.items() if member.isreg() and name.startswith(prefix + "/")}
         if role == "manager":
@@ -302,17 +436,23 @@ def check_linux_artifact(role: str, arch: str) -> None:
                 relative = name[len(prefix) + 1:]
                 expected_mode = 0o755 if relative.startswith("bin/") or relative in {"scripts/install.sh", "scripts/run.sh", "quickstart.sh", "start.sh", "stop.sh"} else 0o644
                 require(member.mode == expected_mode, f"unsafe mode {member.mode:o} for {path.name}: {relative}")
-        for binary in (f"bin/yunqiao-{role}", f"bin/{engine}"):
+        for binary in (f"bin/yunqiao-{role}", f"bin/{engine}", "bin/yunqiao-supervisor"):
             content = member_bytes(bundle, members[f"{prefix}/{binary}"])
             check_elf(content, arch, f"{path.name}:{binary}")
         evidence = member_bytes(bundle, members[f"{prefix}/FRP_ARCHIVE_SHA256"]).decode("utf-8")
         require(ARCHIVE_LOCKS[arch][1] in evidence and ARCHIVE_LOCKS[arch][0] in evidence, f"archive hash evidence mismatch: {path.name}")
-        if role == "manager":
-            version_text = member_bytes(bundle, members[f"{prefix}/yunqiao-version"]).decode("utf-8").strip()
-            require(version_text != "" and version_text != "dev", f"manager package lacks a real release version: {version_text!r}")
+        version_text = member_bytes(bundle, members[f"{prefix}/yunqiao-version"]).decode("utf-8").strip()
+        require(version_text != "", f"package lacks a release version: {version_text!r}")
+        expected_version = os.environ.get("YUNQIAO_RELEASE_VERSION")
+        if expected_version:
+            require(version_text == expected_version, f"package version {version_text!r} does not match build identity {expected_version!r}")
+        if expected_version and expected_version != "dev":
+            require(re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", expected_version) is not None, "formal package version must be strict stable vX.Y.Z")
         require(b"Apache License" in member_bytes(bundle, members[f"{prefix}/LICENSE.frp"]), "upstream frp license missing")
         source_unit = PACKAGING / f"linux/{role}/yunqiao-{role}.service"
         require(member_bytes(bundle, members[f"{prefix}/systemd/yunqiao-{role}.service"]) == source_unit.read_bytes(), "packaged unit differs from reviewed source")
+        autoupdate_unit = PACKAGING / f"autoupdate/yunqiao-{role}-autoupdate.service"
+        require(member_bytes(bundle, members[f"{prefix}/systemd/yunqiao-{role}-autoupdate.service"]) == autoupdate_unit.read_bytes(), "packaged autoupdate unit differs from reviewed source")
         if role == "manager":
             quickstart = member_bytes(bundle, members[f"{prefix}/quickstart.sh"])
             require(quickstart == (PACKAGING / "quickstart.sh").read_bytes(), "packaged quickstart differs from reviewed source")
@@ -352,6 +492,7 @@ def check_fnos_artifact(arch: str) -> None:
             check_no_temp_name(name)
             require(not member.issym() and not member.islnk(), f"FPK app link forbidden: {name}")
             lowered = name.lower()
+            require("yunqiao-supervisor" not in lowered, f"Linux update supervisor leaked into fnOS FPK: {name}")
             require("yunqiao-manager" not in lowered and "frps" not in lowered, f"manager content in connector FPK: {name}")
             require(not lowered.endswith((".sqlite", ".sqlite3", ".db")), f"SQLite content in connector FPK: {name}")
         for binary in ("bin/yunqiao-connector", "bin/frpc"):
@@ -360,6 +501,31 @@ def check_fnos_artifact(arch: str) -> None:
             check_elf(member_bytes(app_bundle, member), arch, f"{path.name}:app.tgz/{binary}")
         require(member_bytes(app_bundle, app_members["scripts/start-stop-status"]) == (FNOS / "app/scripts/start-stop-status").read_bytes(), "packaged start/stop differs from reviewed source")
         require(member_bytes(app_bundle, app_members["config/connector.env"]) == (FNOS / "app/config/connector.env").read_bytes(), "packaged connector config differs")
+
+
+def check_release_version_consistency() -> None:
+    versions = []
+    for role in ("manager", "connector"):
+        for arch in ARCHIVE_LOCKS:
+            path = ROOT / f"dist/yunqiao-{role}-linux-{arch}.tar.gz"
+            members, bundle = read_tar(path)
+            with bundle:
+                prefix = f"yunqiao-{role}-linux-{arch}"
+                versions.append(member_bytes(bundle, members[f"{prefix}/yunqiao-version"]).decode("utf-8").strip())
+    for arch in ARCHIVE_LOCKS:
+        path = ROOT / f"dist/yunqiao-connector-fnos-{arch}.fpk"
+        outer, bundle = read_tar(path)
+        with bundle:
+            manifest = parse_manifest_bytes(member_bytes(bundle, outer["manifest"]))
+            app_content = member_bytes(bundle, outer["app.tgz"])
+        with tarfile.open(fileobj=io.BytesIO(app_content), mode="r:gz") as app_bundle:
+            inner_version = app_bundle.extractfile("yunqiao-version").read().decode("utf-8").strip()
+        require(manifest["version"] == inner_version.removeprefix("v"), f"fnOS outer/inner version mismatch: {manifest['version']!r} vs {inner_version!r}")
+        versions.append(inner_version)
+    require(len(set(versions)) == 1 and versions[0], f"six packages do not share one version: {versions}")
+    expected = os.environ.get("YUNQIAO_RELEASE_VERSION")
+    if expected:
+        require(versions[0] == expected, f"six-package version {versions[0]!r} differs from {expected!r}")
 
 
 def check_sha256sums() -> None:
@@ -372,6 +538,50 @@ def check_sha256sums() -> None:
     require({row[1] for row in rows} == expected, "SHA256SUMS does not list exactly six release packages")
     for digest, name in rows:
         require(sha256_file(ROOT / "dist" / name) == digest, f"SHA256SUMS mismatch: {name}")
+
+
+def check_signed_release_metadata() -> None:
+    manifest_path = ROOT / "dist/update-manifest.json"
+    signature_path = ROOT / "dist/update-manifest.sig"
+    require(manifest_path.is_file() and not manifest_path.is_symlink(), "signed update manifest is missing or unsafe")
+    require(signature_path.is_file() and not signature_path.is_symlink(), "detached signature is missing or unsafe")
+    raw = manifest_path.read_bytes()
+    require(0 < len(raw) <= 128 * 1024, "signed manifest size exceeds the core boundary")
+    def strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f"duplicate signed JSON key: {key}")
+            result[key] = value
+        return result
+    manifest = json.loads(raw, object_pairs_hook=strict_object)
+    require(set(manifest) == {"schema", "app", "version", "release_seq", "channel", "published_at", "expires_at", "commit", "assets"}, "signed manifest field set mismatch")
+    require(manifest["schema"] == 1 and manifest["app"] == "yunqiao" and manifest["channel"] == "stable", "signed manifest identity mismatch")
+    require(re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", manifest["version"]) is not None, "signed version is not strict stable vX.Y.Z")
+    require(type(manifest["release_seq"]) is int and 1 <= manifest["release_seq"] <= 9223372036854775807, "signed release sequence is out of range")
+    require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", manifest["commit"]) is not None, "signed commit is invalid")
+    expected = {}
+    for role in ("manager", "connector"):
+        for arch in ARCHIVE_LOCKS:
+            expected[f"yunqiao-{role}-linux-{arch}.tar.gz"] = (role, "linux", arch)
+    for arch in ARCHIVE_LOCKS:
+        expected[f"yunqiao-connector-fnos-{arch}.fpk"] = ("connector", "fnos", arch)
+    assets = manifest["assets"]
+    require(type(assets) is list and len(assets) == 6, "signed manifest must contain exactly six packages")
+    seen = set()
+    for asset in assets:
+        require(set(asset) == {"name", "role", "os", "arch", "sha256", "size", "data_schema", "rollback_safe"}, "signed asset field set mismatch")
+        name = asset["name"]
+        require(name in expected and name not in seen, f"unexpected or duplicate signed asset: {name}")
+        seen.add(name)
+        require((asset["role"], asset["os"], asset["arch"]) == expected[name], f"signed platform mismatch: {name}")
+        path = ROOT / "dist" / name
+        require(path.is_file() and not path.is_symlink(), f"signed package is missing or unsafe: {name}")
+        require(asset["size"] == path.stat().st_size and asset["sha256"] == sha256_file(path), f"signed size/hash mismatch: {name}")
+        expected_schema = "manager-m1-http-tcp-private-ledger-6" if asset["role"] == "manager" else "connector-local-state-syncmodel-1-credential-1"
+        require(asset["data_schema"] == expected_schema, f"signed data schema mismatch: {name}")
+        require(type(asset["rollback_safe"]) is bool, f"rollback_safe must be an explicit boolean: {name}")
+    require(seen == set(expected), "signed manifest omitted a platform package")
+    require(len(signature_path.read_bytes()) == 64, "update-manifest.sig must be raw 64-byte Ed25519")
 
 
 def run_checks(checks: list[tuple[str, object]]) -> int:
@@ -392,6 +602,8 @@ def source_checks() -> int:
         ("required packaging sources", test_required_sources),
         ("shell and Python syntax", test_script_syntax),
         ("locked archives and fail-closed inputs", test_locked_archives_and_fail_closed),
+        ("release signing and dual-source publication contract", test_release_signing_and_publication_contract),
+        ("mock GitHub/Gitee nine-asset readback and mismatch refusal", test_sync_release_mock),
         ("no temporary source files", test_no_temporary_sources),
         ("FPK manifest and minimal privilege", test_fnos_manifest_and_privilege),
         ("FPK lifecycle backup and credential safety", test_fnos_lifecycle_safety),
@@ -407,6 +619,7 @@ def artifact_checks() -> int:
         for role in ("manager", "connector"):
             checks.append((f"{role} linux/{arch} real package", lambda role=role, arch=arch: check_linux_artifact(role, arch)))
         checks.append((f"connector fnOS/{arch} real FPK", lambda arch=arch: check_fnos_artifact(arch)))
+    checks.append(("six-package version consistency", check_release_version_consistency))
     checks.append(("release package SHA256SUMS", check_sha256sums))
     return run_checks(checks)
 
@@ -414,7 +627,15 @@ def artifact_checks() -> int:
 def main() -> int:
     structure_only = "--structure-only" in sys.argv[1:]
     artifacts_only = "--artifacts-only" in sys.argv[1:]
-    require(not (structure_only and artifacts_only), "choose only one test mode")
+    signed_only = "--signed-artifacts-only" in sys.argv[1:]
+    require(sum((structure_only, artifacts_only, signed_only)) <= 1, "choose only one test mode")
+    if signed_only:
+        passed = run_checks([
+            ("signed six-asset manifest and raw64 signature", check_signed_release_metadata),
+            ("release package SHA256SUMS", check_sha256sums),
+        ])
+        print(f"RESULT: {passed} signed-artifact checks passed")
+        return 0
     if artifacts_only:
         passed = artifact_checks()
         print(f"RESULT: {passed} real-artifact checks passed")

@@ -43,12 +43,15 @@ jobs:
           sh -n packaging/stop.sh
           sh -n packaging/quickstart.sh
           sh -n scripts/install-manager.sh
+          sh -n scripts/setup-autoupdate.sh
+          python3 -B tests/autoupdate_install.py
       - name: Build and verify release artifacts
         env:
           GO_BIN: go
           FRP_AMD64_ARCHIVE: /tmp/frp_0.72.0_linux_amd64.tar.gz
           FRP_ARM64_ARCHIVE: /tmp/frp_0.72.0_linux_arm64.tar.gz
-          YUNQIAO_RELEASE_VERSION: ci
+          YUNQIAO_RELEASE_VERSION: dev
+          YUNQIAO_RELEASE_SEQUENCE: '0'
         run: |
           scripts/build_release.sh
           python3 tests/package_release.py

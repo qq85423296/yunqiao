@@ -1,0 +1,44 @@
+[Unit]
+Description=Yunqiao connector signed automatic-update supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=-/etc/yunqiao-connector/connector.env
+ExecStart="@ROOT@/libexec/yunqiao-supervisor" run -config "@CONFIG@"
+WorkingDirectory="@ROOT@"
+Restart=on-failure
+RestartSec=10s
+KillMode=control-group
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ReadWritePaths="@ROOT@" "@DATA_DIR@"
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Root supervisor only: DAC_OVERRIDE for private health access, SYS_PTRACE for
+# /proc/PID/exe identity, and KILL for the exact child/private PGID. Child: none.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_KILL CAP_SETGID CAP_SETUID CAP_SYS_PTRACE
+AmbientCapabilities=
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=yunqiao-connector-autoupdate
+
+[Install]
+WantedBy=multi-user.target

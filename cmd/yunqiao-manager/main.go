@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"yunqiao/internal/buildinfo"
 	"yunqiao/internal/manager"
 )
 
@@ -22,6 +26,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "yunqiao-manager: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func startManagerUpdateHealth(ctx context.Context, server *http.Server, config manager.Config) (io.Closer, error) {
+	if config.TLSCertFile != "" {
+		certificate, err := tls.LoadX509KeyPair(config.TLSCertFile, config.TLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load manager TLS certificate: %w", err)
+		}
+		tlsConfig := server.TLSConfig
+		if tlsConfig == nil {
+			tlsConfig = &tls.Config{}
+		} else {
+			tlsConfig = tlsConfig.Clone()
+		}
+		tlsConfig.Certificates = []tls.Certificate{certificate}
+		server.TLSConfig = tlsConfig
+	}
+	return buildinfo.ServeHealth(ctx, buildinfo.RoleManager)
 }
 
 func run() error {
@@ -49,7 +71,11 @@ func run() error {
 	flag.BoolVar(&config.DevInsecure, "dev-insecure", false, "development only: allow non-loopback HTTP and disable TLS requirements")
 	adminTokenFlag := flag.String("admin-token", "", "administrator bearer token (prefer YUNQIAO_ADMIN_TOKEN)")
 	dbSecretFlag := flag.String("db-secret", "", "database encryption key (prefer YUNQIAO_DB_SECRET)")
+	showVersion := flag.Bool("version", false, "print signed-release metadata as JSON and exit")
 	flag.Parse()
+	if *showVersion {
+		return buildinfo.PrintVersion(os.Stdout, buildinfo.RoleManager)
+	}
 
 	adminToken := *adminTokenFlag
 	if adminToken == "" {
@@ -73,6 +99,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("start manager service: %w", err)
 	}
+	closeService := func() error {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return service.Close(closeCtx)
+	}
 	logger := log.New(os.Stderr, "yunqiao-manager: ", log.LstdFlags|log.LUTC)
 	server := &http.Server{
 		Addr: config.Addr, Handler: service.Handler(adminToken),
@@ -80,33 +111,53 @@ func run() error {
 		WriteTimeout: 150 * time.Second, IdleTimeout: 90 * time.Second,
 		MaxHeaderBytes: 1 << 20, ErrorLog: logger,
 	}
-	serveErrors := make(chan error, 1)
-	go func() {
-		logger.Printf("listening on %s", config.Addr)
-		if config.TLSCertFile != "" {
-			serveErrors <- server.ListenAndServeTLS(config.TLSCertFile, config.TLSKeyFile)
-		} else {
-			serveErrors <- server.ListenAndServe()
-		}
-	}()
+	listener, err := net.Listen("tcp", config.Addr)
+	if err != nil {
+		_ = closeService()
+		return fmt.Errorf("listen for manager HTTP: %w", err)
+	}
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	health, err := startManagerUpdateHealth(signalCtx, server, config)
+	if err != nil {
+		_ = listener.Close()
+		_ = closeService()
+		return fmt.Errorf("prepare manager TLS and update health: %w", err)
+	}
+	serveErrors := make(chan error, 1)
+	go func() {
+		logger.Printf("listening on %s", listener.Addr())
+		if config.TLSCertFile != "" {
+			serveErrors <- server.ServeTLS(listener, "", "")
+		} else {
+			serveErrors <- server.Serve(listener)
+		}
+	}()
 	select {
 	case err := <-serveErrors:
-		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Close(closeCtx)
+		healthErr := health.Close()
+		serviceErr := closeService()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve manager HTTP: %w", err)
+			return errors.Join(fmt.Errorf("serve manager HTTP: %w", err), healthErr, serviceErr)
+		}
+		if healthErr != nil {
+			return fmt.Errorf("close manager update health: %w", healthErr)
+		}
+		if serviceErr != nil {
+			return fmt.Errorf("close manager services: %w", serviceErr)
 		}
 		return nil
 	case <-signalCtx.Done():
+		healthErr := health.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		serverErr := server.Shutdown(shutdownCtx)
-		serviceErr := service.Close(shutdownCtx)
+		serviceErr := closeService()
 		if serverErr != nil {
-			return fmt.Errorf("shut down manager HTTP: %w", serverErr)
+			return errors.Join(fmt.Errorf("shut down manager HTTP: %w", serverErr), healthErr, serviceErr)
+		}
+		if healthErr != nil {
+			return fmt.Errorf("close manager update health: %w", healthErr)
 		}
 		if serviceErr != nil {
 			return fmt.Errorf("shut down manager services: %w", serviceErr)
