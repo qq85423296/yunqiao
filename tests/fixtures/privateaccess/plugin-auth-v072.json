@@ -1,0 +1,129 @@
+{
+  "assigned_ports": {
+    "conflicts": [],
+    "first": 37050,
+    "last": 37069,
+    "precheck_count": 20
+  },
+  "binaries": {
+    "frpc": {
+      "sha256": "522352244a4872beaa0ad6fa136c8cc8d2e993e72bcf49f9c8a1d9683770d80e",
+      "size": 17461410,
+      "version": "0.72.0"
+    },
+    "frps": {
+      "sha256": "4ad311e0630cf12945041143b926f515458836e896ff93c253d43c98cf304b89",
+      "size": 21319842,
+      "version": "0.72.0"
+    }
+  },
+  "checks": {
+    "evidence_secret_free": {
+      "passed": true
+    },
+    "missing_secret_path_403": {
+      "http_status": 403,
+      "passed": true
+    },
+    "official_env_path_callback": {
+      "callback_count": 1,
+      "expected_path_match": true,
+      "http_response_completed": true,
+      "passed": true,
+      "processes_alive_after_callback": true
+    },
+    "port_precheck": {
+      "checked": 20,
+      "passed": true
+    },
+    "private_files": {
+      "config_modes": [
+        "0600",
+        "0600"
+      ],
+      "directory_mode": "0700",
+      "passed": true
+    },
+    "secret_isolation": {
+      "passed": true,
+      "plaintext_secret_in_config_or_argv": false,
+      "plugin_bits": 256,
+      "plugin_distinct_from_admission": true,
+      "plugin_in_frpc_env": false,
+      "plugin_in_frps_env": true,
+      "process_output": "discarded",
+      "role_credentials_in_frps_env": false
+    },
+    "wrong_secret_path_403": {
+      "http_status": 403,
+      "passed": true
+    }
+  },
+  "cleanup": {
+    "all_ports_released": true,
+    "all_processes_reaped": true,
+    "cleanup_errors": 0,
+    "plugin_thread_stopped": true,
+    "processes": [
+      {
+        "exit_code": -15,
+        "reaped": true,
+        "role": "frpc"
+      },
+      {
+        "exit_code": -15,
+        "reaped": true,
+        "role": "frps"
+      }
+    ]
+  },
+  "config_verify": [
+    {
+      "binary": "frps",
+      "exit_code": 0
+    },
+    {
+      "binary": "frpc",
+      "exit_code": 0
+    }
+  ],
+  "limitations": [
+    "Login callback precedes native admission verification and is not connected or RunID authentication evidence.",
+    "A secret URL path is a bearer capability and does not defend against root or same-UID readers.",
+    "This experiment does not implement or validate latest-ledger authorization, visitor binding, data flow, or public reachability."
+  ],
+  "login_events": [
+    {
+      "content_key_types": {
+        "arch": "string",
+        "client_address": "string",
+        "client_spec": "object",
+        "hostname": "string",
+        "metas": "object",
+        "os": "string",
+        "pool_count": "number",
+        "privilege_key": "string",
+        "timestamp": "number",
+        "user": "string",
+        "version": "string"
+      },
+      "envelope_key_types": {
+        "content": "object",
+        "op": "string",
+        "version": "string"
+      },
+      "expected_path_match": true,
+      "op": "Login"
+    }
+  ],
+  "platform": "Linux/x86_64",
+  "sampled_at_utc": "2026-12-03T09:50:07.611780Z",
+  "schema": 1,
+  "scope": "official_v0.72.0_loopback_http_plugin_env_path_only",
+  "status": "pass",
+  "temporary_directory_removed": true,
+  "used_ports": [
+    37050,
+    37051
+  ]
+}
