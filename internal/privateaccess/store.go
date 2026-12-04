@@ -127,7 +127,7 @@ func migrateLedger(conn *sql.Conn, now time.Time) error {
 	if err := conn.QueryRowContext(ctx, `SELECT count(*), coalesce(max(version),0) FROM private_ledger_schema`).Scan(&count, &version); err != nil {
 		return err
 	}
-	if count > 1 || version < 0 || version > 5 {
+	if count > 1 || version < 0 || version > 6 {
 		return fmt.Errorf("unsupported ledger schema version %d", version)
 	}
 	if version == 0 {
@@ -235,9 +235,84 @@ func migrateLedger(conn *sql.Conn, now time.Time) error {
 			}
 		}
 	}
+	if version < 6 {
+		if err := fenceLegacyInstancesForPluginCredentials(ctx, conn, now); err != nil {
+			return err
+		}
+		for _, q := range []string{
+			`ALTER TABLE private_relay_instances ADD COLUMN plugin_credential_ref TEXT NOT NULL DEFAULT '' CHECK(plugin_credential_ref='' OR (substr(plugin_credential_ref,1,6)='vault:' AND length(plugin_credential_ref)>6))`,
+			`CREATE UNIQUE INDEX private_instance_plugin_credential ON private_relay_instances(plugin_credential_ref) WHERE plugin_credential_ref<>''`,
+			`CREATE TRIGGER private_instance_credentials_insert BEFORE INSERT ON private_relay_instances
+			 WHEN (NEW.revoked=0 AND (substr(NEW.admission_credential_ref,1,6)<>'vault:' OR length(NEW.admission_credential_ref)<=6 OR substr(NEW.plugin_credential_ref,1,6)<>'vault:' OR length(NEW.plugin_credential_ref)<=6 OR NEW.admission_credential_ref=NEW.plugin_credential_ref))
+			 OR (NEW.plugin_credential_ref<>'' AND NEW.admission_credential_ref=NEW.plugin_credential_ref)
+			 BEGIN SELECT RAISE(ABORT,'active private instance requires distinct credential references'); END`,
+			`CREATE TRIGGER private_instance_credentials_update BEFORE UPDATE OF admission_credential_ref,plugin_credential_ref,revoked ON private_relay_instances
+			 WHEN (NEW.revoked=0 AND (substr(NEW.admission_credential_ref,1,6)<>'vault:' OR length(NEW.admission_credential_ref)<=6 OR substr(NEW.plugin_credential_ref,1,6)<>'vault:' OR length(NEW.plugin_credential_ref)<=6 OR NEW.admission_credential_ref=NEW.plugin_credential_ref))
+			 OR (NEW.plugin_credential_ref<>'' AND NEW.admission_credential_ref=NEW.plugin_credential_ref)
+			 BEGIN SELECT RAISE(ABORT,'active private instance requires distinct credential references'); END`,
+			`UPDATE private_ledger_schema SET version=6`,
+		} {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}
 	done = true
+	return nil
+}
+
+// fenceLegacyInstancesForPluginCredentials fences every v5 active instance via
+// the existing private-only device revocation transaction path. Inconsistent
+// endpoint/tombstone state and exhausted/non-integer counters are rejected
+// before any migration write. The caller's outer migration transaction rolls
+// back every device, DDL statement, and schema version on any later failure.
+func fenceLegacyInstancesForPluginCredentials(ctx context.Context, conn *sql.Conn, now time.Time) error {
+	var invalid int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM private_relay_instances i WHERE i.revoked=0 AND (
+		typeof(i.generation)<>'integer' OR i.generation<1 OR i.generation>=9223372036854775807
+		OR typeof(i.revocation_epoch)<>'integer' OR i.revocation_epoch<1 OR i.revocation_epoch>=9223372036854775807
+		OR (SELECT count(*) FROM private_experimental_endpoints e WHERE e.role='provider' AND e.device_id=i.device_id AND e.revoked=0)<>1
+		OR EXISTS(SELECT 1 FROM private_ledger_device_tombstones t WHERE t.device_id=i.device_id)
+	)`).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid != 0 {
+		return fmt.Errorf("legacy active instance counters or endpoint/tombstone state are invalid")
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT device_id FROM private_relay_instances WHERE revoked=0 ORDER BY device_id`)
+	if err != nil {
+		return err
+	}
+	var devices []string
+	for rows.Next() {
+		var deviceID string
+		if err := rows.Scan(&deviceID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		devices = append(devices, deviceID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, deviceID := range devices {
+		if err := revokeDeviceInTransaction(ctx, conn, deviceID, now); err != nil {
+			return err
+		}
+	}
+	var active int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM private_relay_instances WHERE revoked=0`).Scan(&active); err != nil {
+		return err
+	}
+	if active != 0 {
+		return fmt.Errorf("legacy active instances remain after private fence")
+	}
 	return nil
 }

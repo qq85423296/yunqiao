@@ -316,6 +316,38 @@ func TestPrivateCredentialGenerationAndMutationFailuresCleanAllRefs(t *testing.T
 		}
 	})
 
+	t.Run("second instance generation fails", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := openPrivateStore(filepath.Join(dir, "manager.db"), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if err := store.ledger.RegisterExperimentalEndpoint(privateaccess.ExperimentalEndpoint{Role: privateaccess.EndpointProvider, DeviceID: "provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true}); err != nil {
+			t.Fatal(err)
+		}
+		generate := store.generateCredential
+		calls := 0
+		store.generateCredential = func() (string, error) {
+			calls++
+			if calls == 2 {
+				return "", errors.New("injected plugin generation failure")
+			}
+			return generate()
+		}
+		if _, err := store.createPrivateRelayInstance(privateAdmin, "instance", "provider", 37052); err == nil || calls != 2 {
+			t.Fatalf("instance generation calls=%d error=%v", calls, err)
+		}
+		entries, readErr := os.ReadDir(store.vaultPath)
+		if readErr != nil || len(entries) != 0 {
+			t.Fatalf("partially generated instance credentials remain: entries=%d error=%v", len(entries), readErr)
+		}
+		var instances int
+		if err := store.db.QueryRow(`SELECT count(*) FROM private_relay_instances`).Scan(&instances); err != nil || instances != 0 {
+			t.Fatalf("failed generation committed instances=%d error=%v", instances, err)
+		}
+	})
+
 	t.Run("database mutation fails after generation", func(t *testing.T) {
 		dir := t.TempDir()
 		now := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
@@ -380,12 +412,43 @@ func TestPrivateInstanceInternalAllocationAndVaultRecovery(t *testing.T) {
 		t.Fatalf("internal allocation=%+v error=%v", instance, err)
 	}
 	admissionRef := instance.AdmissionCredentialRef
+	pluginRef := instance.PluginCredentialRef
+	if pluginRef == "" || pluginRef == admissionRef {
+		t.Fatalf("instance credentials are not independent: admission=%q plugin=%q", admissionRef, pluginRef)
+	}
+	admissionSecret, admissionErr := store.vault.Resolve(admissionRef)
+	pluginSecret, pluginErr := store.vault.Resolve(pluginRef)
+	if admissionErr != nil || pluginErr != nil || len(admissionSecret) != 32 || len(pluginSecret) != 32 || bytes.Equal(admissionSecret, pluginSecret) {
+		clear(admissionSecret)
+		clear(pluginSecret)
+		t.Fatalf("instance secrets are not independent 256-bit credentials: admission_len=%d plugin_len=%d admission_err=%v plugin_err=%v", len(admissionSecret), len(pluginSecret), admissionErr, pluginErr)
+	}
+	clear(admissionSecret)
+	clear(pluginSecret)
+	encoded, err := json.Marshal(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), pluginRef) || strings.Contains(string(encoded), "PluginCredentialRef") || strings.Contains(string(encoded), "plugin_credential_ref") {
+		t.Fatalf("plugin reference escaped instance JSON: %s", encoded)
+	}
+	httpResponse := httptest.NewRecorder()
+	if err := json.NewEncoder(httpResponse).Encode(instance); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(httpResponse.Body.String(), pluginRef) || strings.Contains(httpResponse.Body.String(), "PluginCredentialRef") || strings.Contains(httpResponse.Body.String(), "plugin_credential_ref") {
+		t.Fatalf("plugin reference escaped HTTP JSON: %s", httpResponse.Body.String())
+	}
 	if _, err := store.createPrivateRelayInstance("other-owner", "other-instance", "provider", 37052); !errors.Is(err, privateaccess.ErrLedgerConflict) {
 		t.Fatalf("cross-owner allocation error=%v", err)
 	}
 	entries, err := os.ReadDir(store.vaultPath)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("failed allocation left an admission orphan: entries=%d error=%v", len(entries), err)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("failed allocation left an instance credential orphan: entries=%d error=%v", len(entries), err)
+	}
+	orphans, err := store.generatePrivateCredentials(2)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -395,11 +458,19 @@ func TestPrivateInstanceInternalAllocationAndVaultRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	secret, err := reopened.vault.Resolve(admissionRef)
-	if err != nil || len(secret) != 32 {
-		t.Fatalf("admission credential did not survive restart: len=%d error=%v", len(secret), err)
+	for _, ref := range orphans {
+		name, _ := privateVaultName(ref)
+		if _, err := os.Lstat(filepath.Join(reopened.vaultPath, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("uncommitted instance credential was not reconciled: %v", err)
+		}
 	}
-	clear(secret)
+	for _, ref := range []string{admissionRef, pluginRef} {
+		secret, err := reopened.vault.Resolve(ref)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("instance credential did not survive restart: len=%d error=%v", len(secret), err)
+		}
+		clear(secret)
+	}
 	if err := reopened.ledger.RevokeDevice("provider"); err != nil {
 		t.Fatal(err)
 	}
@@ -407,14 +478,16 @@ func TestPrivateInstanceInternalAllocationAndVaultRecovery(t *testing.T) {
 	if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 {
 		t.Fatalf("instance fence=%+v error=%v", fenced, err)
 	}
-	if err := reopened.discardSecretIfOrphan(admissionRef); err != nil {
-		t.Fatal(err)
+	for _, ref := range []string{admissionRef, pluginRef} {
+		if err := reopened.discardSecretIfOrphan(ref); err != nil {
+			t.Fatal(err)
+		}
+		secret, err := reopened.vault.Resolve(ref)
+		if err != nil {
+			t.Fatalf("referenced revoked-instance credential was deleted: %v", err)
+		}
+		clear(secret)
 	}
-	secret, err = reopened.vault.Resolve(admissionRef)
-	if err != nil {
-		t.Fatalf("referenced revoked-instance admission was deleted: %v", err)
-	}
-	clear(secret)
 	if err := reopened.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +499,133 @@ func TestPrivateInstanceInternalAllocationAndVaultRecovery(t *testing.T) {
 	fenced, err = verified.ledger.PrivateRelayInstanceByDevice("provider")
 	if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 {
 		t.Fatalf("revoked instance changed after restart: %+v error=%v", fenced, err)
+	}
+}
+
+func TestPrivateStoreV5InstanceMigrationReconcilesWithoutNewSecret(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "manager.db")
+	store, err := openPrivateStore(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ledger.RegisterExperimentalEndpoint(privateaccess.ExperimentalEndpoint{Role: privateaccess.EndpointProvider, DeviceID: "legacy-provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true}); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := store.createPrivateRelayInstance(privateAdmin, "legacy-instance", "legacy-provider", 37053)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`DROP TRIGGER private_instance_credentials_insert`,
+		`DROP TRIGGER private_instance_credentials_update`,
+		`DROP INDEX private_instance_plugin_credential`,
+		`ALTER TABLE private_relay_instances DROP COLUMN plugin_credential_ref`,
+		`UPDATE private_ledger_schema SET version=5`,
+	} {
+		if _, err := store.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A real v5 database never had a plugin secret. Remove the downgraded
+	// fixture's second secret while retaining its original admission secret.
+	if err := store.vault.Delete(instance.PluginCredentialRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		reopened, err := openPrivateStore(path, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fenced, err := reopened.ledger.PrivateRelayInstanceByDevice("legacy-provider")
+		if err != nil || !fenced.Revoked || fenced.Generation != 2 || fenced.RevocationEpoch != 2 || fenced.AdmissionCredentialRef != instance.AdmissionCredentialRef || fenced.PluginCredentialRef != "" {
+			t.Fatalf("legacy migrated instance=%+v error=%v", fenced, err)
+		}
+		secret, err := reopened.vault.Resolve(instance.AdmissionCredentialRef)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("legacy admission was deleted during reconcile: len=%d error=%v", len(secret), err)
+		}
+		clear(secret)
+		entries, err := os.ReadDir(reopened.vaultPath)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("migration invented or orphaned credentials: entries=%d error=%v", len(entries), err)
+		}
+		if _, err := reopened.db.Exec(`UPDATE private_relay_instances SET revoked=0 WHERE instance_id='legacy-instance'`); err == nil {
+			t.Fatal("terminal legacy instance was revived")
+		}
+		if err := reopened.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrivateStoreReconcileRejectsInvalidInstanceCredentialRefs(t *testing.T) {
+	for _, mode := range []string{"active empty plugin", "active duplicate plugin", "terminal grant collision"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := openPrivateStore(filepath.Join(dir, "manager.db"), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ledger.RegisterExperimentalEndpoint(privateaccess.ExperimentalEndpoint{Role: privateaccess.EndpointProvider, DeviceID: "provider", OwnerID: privateAdmin, PrivatePreview: true, Experimental: true}); err != nil {
+				t.Fatal(err)
+			}
+			var allRefs []string
+			if mode == "terminal grant collision" {
+				if err := store.ledger.CreateService(privateaccess.LedgerService{ID: "service", DeviceID: "provider", Name: "service", Target: "127.0.0.1:80"}); err != nil {
+					t.Fatal(err)
+				}
+				grant := privateTestGrantWithCredentials(t, store, "grant", "service", "client", time.Now().Add(time.Hour))
+				if err := store.ledger.CreateGrant(grant); err != nil {
+					t.Fatal(err)
+				}
+				allRefs = append(allRefs, grant.SecretRef, grant.ProviderCredentialRef, grant.VisitorCredentialRef)
+			}
+			instance, err := store.createPrivateRelayInstance(privateAdmin, "instance", "provider", 37054)
+			if err != nil {
+				t.Fatal(err)
+			}
+			allRefs = append(allRefs, instance.AdmissionCredentialRef, instance.PluginCredentialRef)
+			switch mode {
+			case "active empty plugin", "active duplicate plugin":
+				if _, err := store.db.Exec(`DROP TRIGGER private_instance_credentials_update`); err != nil {
+					t.Fatal(err)
+				}
+				replacement := ""
+				if mode == "active duplicate plugin" {
+					replacement = instance.AdmissionCredentialRef
+				}
+				if _, err := store.db.Exec(`UPDATE private_relay_instances SET plugin_credential_ref=? WHERE instance_id='instance'`, replacement); err != nil {
+					t.Fatal(err)
+				}
+			case "terminal grant collision":
+				if err := store.ledger.RevokeDevice("provider"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.db.Exec(`UPDATE private_relay_instances SET plugin_credential_ref=? WHERE instance_id='instance'`, allRefs[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			failed, err := openPrivateStore(filepath.Join(dir, "manager.db"), dir)
+			if err == nil || failed != nil {
+				if failed != nil {
+					_ = failed.Close()
+				}
+				t.Fatal("invalid instance credential references passed reconcile")
+			}
+			for _, ref := range allRefs {
+				name, _ := privateVaultName(ref)
+				if _, err := os.Lstat(filepath.Join(dir, "private-vault", name)); err != nil {
+					t.Fatalf("failed reconcile deleted a referenced credential: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -474,9 +674,11 @@ func TestPrivateStoreRejectsCorruptInstanceGenerationAndRevocationState(t *testi
 				}
 				t.Fatal("corrupt instance state passed startup reconciliation")
 			}
-			name, _ := privateVaultName(instance.AdmissionCredentialRef)
-			if _, err := os.Lstat(filepath.Join(dir, "private-vault", name)); err != nil {
-				t.Fatalf("failed reconciliation deleted referenced admission: %v", err)
+			for _, ref := range []string{instance.AdmissionCredentialRef, instance.PluginCredentialRef} {
+				name, _ := privateVaultName(ref)
+				if _, err := os.Lstat(filepath.Join(dir, "private-vault", name)); err != nil {
+					t.Fatalf("failed reconciliation deleted referenced instance credential: %v", err)
+				}
 			}
 		})
 	}

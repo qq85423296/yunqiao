@@ -15,6 +15,7 @@ type PrivateRelayInstance struct {
 	DeviceID               string
 	Purpose                string
 	AdmissionCredentialRef string
+	PluginCredentialRef    string `json:"-"`
 	BindPort               int
 	Generation             int64
 	RevocationEpoch        int64
@@ -32,8 +33,8 @@ func credentialReferencesInUse(ctx context.Context, conn *sql.Conn, refs [3]stri
 	var used bool
 	err := conn.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM access_grants WHERE secret_ref IN (?,?,?) OR provider_credential_ref IN (?,?,?) OR visitor_credential_ref IN (?,?,?))
-		OR EXISTS(SELECT 1 FROM private_relay_instances WHERE admission_credential_ref IN (?,?,?))`,
-		refs[0], refs[1], refs[2], refs[0], refs[1], refs[2], refs[0], refs[1], refs[2], refs[0], refs[1], refs[2]).Scan(&used)
+		OR EXISTS(SELECT 1 FROM private_relay_instances WHERE admission_credential_ref IN (?,?,?) OR plugin_credential_ref IN (?,?,?))`,
+		refs[0], refs[1], refs[2], refs[0], refs[1], refs[2], refs[0], refs[1], refs[2], refs[0], refs[1], refs[2], refs[0], refs[1], refs[2]).Scan(&used)
 	return used, err
 }
 
@@ -41,7 +42,7 @@ func credentialReferencesInUse(ctx context.Context, conn *sql.Conn, refs [3]stri
 // currently registered, owner-matching provider. Generation and epoch are
 // server-initialized and cannot be supplied or reset by the caller.
 func (s *Ledger) CreatePrivateRelayInstance(owner string, v PrivateRelayInstance) error {
-	if strings.TrimSpace(owner) == "" || strings.TrimSpace(v.InstanceID) == "" || strings.TrimSpace(v.DeviceID) == "" || !validPrivateCredentialRef(v.AdmissionCredentialRef) || v.BindPort < 1 || v.BindPort > 65535 || (v.Purpose != "" && v.Purpose != PrivatePurpose) || v.Generation != 0 || v.RevocationEpoch != 0 || v.Revoked || !v.RevokedAt.IsZero() {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(v.InstanceID) == "" || strings.TrimSpace(v.DeviceID) == "" || !validPrivateCredentialRef(v.AdmissionCredentialRef) || !validPrivateCredentialRef(v.PluginCredentialRef) || v.AdmissionCredentialRef == v.PluginCredentialRef || v.BindPort < 1 || v.BindPort > 65535 || (v.Purpose != "" && v.Purpose != PrivatePurpose) || v.Generation != 0 || v.RevocationEpoch != 0 || v.Revoked || !v.RevokedAt.IsZero() {
 		return ErrLedgerInvalid
 	}
 	ctx := context.Background()
@@ -66,7 +67,7 @@ func (s *Ledger) CreatePrivateRelayInstance(owner string, v PrivateRelayInstance
 	if providers != 1 {
 		return ErrLedgerConflict
 	}
-	refs := [3]string{v.AdmissionCredentialRef, v.AdmissionCredentialRef, v.AdmissionCredentialRef}
+	refs := [3]string{v.AdmissionCredentialRef, v.PluginCredentialRef, v.PluginCredentialRef}
 	used, err := credentialReferencesInUse(ctx, conn, refs)
 	if err != nil {
 		return err
@@ -81,7 +82,7 @@ func (s *Ledger) CreatePrivateRelayInstance(owner string, v PrivateRelayInstance
 	if duplicates != 0 {
 		return ErrLedgerConflict
 	}
-	if _, err = conn.ExecContext(ctx, `INSERT INTO private_relay_instances(instance_id,device_id,purpose,admission_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at) VALUES(?,?,'private-access',?,?,1,1,0,0)`, v.InstanceID, v.DeviceID, v.AdmissionCredentialRef, v.BindPort); err != nil {
+	if _, err = conn.ExecContext(ctx, `INSERT INTO private_relay_instances(instance_id,device_id,purpose,admission_credential_ref,plugin_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at) VALUES(?,?,'private-access',?,?,?,1,1,0,0)`, v.InstanceID, v.DeviceID, v.AdmissionCredentialRef, v.PluginCredentialRef, v.BindPort); err != nil {
 		return err
 	}
 	if _, err = conn.ExecContext(ctx, `COMMIT`); err != nil {
@@ -95,7 +96,7 @@ func scanPrivateRelayInstance(row interface{ Scan(...any) error }) (PrivateRelay
 	var v PrivateRelayInstance
 	var revokedAt int64
 	var bindType, generationType, epochType string
-	err := row.Scan(&v.InstanceID, &v.DeviceID, &v.Purpose, &v.AdmissionCredentialRef, &v.BindPort, &v.Generation, &v.RevocationEpoch, &v.Revoked, &revokedAt, &bindType, &generationType, &epochType)
+	err := row.Scan(&v.InstanceID, &v.DeviceID, &v.Purpose, &v.AdmissionCredentialRef, &v.PluginCredentialRef, &v.BindPort, &v.Generation, &v.RevocationEpoch, &v.Revoked, &revokedAt, &bindType, &generationType, &epochType)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrLedgerNotFound
 	}
@@ -106,7 +107,8 @@ func scanPrivateRelayInstance(row interface{ Scan(...any) error }) (PrivateRelay
 	if revokedAt == 0 {
 		v.RevokedAt = time.Time{}
 	}
-	if v.Purpose != PrivatePurpose || !validPrivateCredentialRef(v.AdmissionCredentialRef) || bindType != "integer" || generationType != "integer" || epochType != "integer" || v.BindPort < 1 || v.BindPort > 65535 || v.Generation < 1 || v.RevocationEpoch < 1 || revokedAt < 0 {
+	pluginValid := validPrivateCredentialRef(v.PluginCredentialRef)
+	if v.Purpose != PrivatePurpose || !validPrivateCredentialRef(v.AdmissionCredentialRef) || (v.PluginCredentialRef != "" && !pluginValid) || (!v.Revoked && !pluginValid) || (pluginValid && v.AdmissionCredentialRef == v.PluginCredentialRef) || bindType != "integer" || generationType != "integer" || epochType != "integer" || v.BindPort < 1 || v.BindPort > 65535 || v.Generation < 1 || v.RevocationEpoch < 1 || revokedAt < 0 {
 		return PrivateRelayInstance{}, ErrLedgerConflict
 	}
 	return v, nil
@@ -119,7 +121,7 @@ func (s *Ledger) PrivateRelayInstanceByDevice(deviceID string) (PrivateRelayInst
 	if strings.TrimSpace(deviceID) == "" {
 		return PrivateRelayInstance{}, ErrLedgerInvalid
 	}
-	v, err := scanPrivateRelayInstance(s.db.QueryRow(`SELECT instance_id,device_id,purpose,admission_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at,typeof(bind_port),typeof(generation),typeof(revocation_epoch) FROM private_relay_instances WHERE device_id=?`, deviceID))
+	v, err := scanPrivateRelayInstance(s.db.QueryRow(`SELECT instance_id,device_id,purpose,admission_credential_ref,plugin_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at,typeof(bind_port),typeof(generation),typeof(revocation_epoch) FROM private_relay_instances WHERE device_id=?`, deviceID))
 	if err != nil {
 		return PrivateRelayInstance{}, err
 	}

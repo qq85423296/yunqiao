@@ -86,7 +86,7 @@ func TestLedgerV1MigrationPreservesRecords(t *testing.T) {
 		t.Fatalf("service %+v %v", v, err)
 	}
 	var version int
-	if err = db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 5 {
+	if err = db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 6 {
 		t.Fatalf("version %d %v", version, err)
 	}
 }

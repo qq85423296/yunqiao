@@ -71,7 +71,7 @@ func TestRegistryMigrationRollbackAndRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = s.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 5 {
+		if err = s.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil || version != 6 {
 			t.Fatalf("version %d %v", version, err)
 		}
 		service, serviceErr := s.Service("service")

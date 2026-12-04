@@ -44,6 +44,7 @@ type privateRevocationGrantState struct {
 type privateRevocationInstanceState struct {
 	Purpose         string
 	AdmissionRef    string
+	PluginRef       string
 	BindPort        int
 	Generation      int64
 	RevocationEpoch int64
@@ -89,6 +90,40 @@ func TestRevokeDevicePrivateProviderAndVisitor(t *testing.T) {
 			}
 			assertPrivateRevocationAudit(t, store, 1, "success", 8, now)
 		})
+	}
+}
+
+func TestPrivateSchema6MigrationLeavesPublicDeviceAndAllocationUntouched(t *testing.T) {
+	store := newPrivateRevocationStore(t, privateRevocationProviderDevice)
+	seedPrivateRevocationLedger(t, store)
+	before := privateRevocationPublicDevice(t, store, privateRevocationProviderDevice)
+	for _, query := range []string{
+		`DROP TRIGGER private_instance_credentials_insert`,
+		`DROP TRIGGER private_instance_credentials_update`,
+		`DROP INDEX private_instance_plugin_credential`,
+		`ALTER TABLE private_relay_instances DROP COLUMN plugin_credential_ref`,
+		`UPDATE private_ledger_schema SET version=5`,
+	} {
+		if _, err := store.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := privateaccess.OpenLedgerDB(store.db)
+	if err != nil {
+		t.Fatalf("schema6 migration error=%v", err)
+	}
+	instance, err := ledger.PrivateRelayInstanceByDevice(privateRevocationProviderDevice)
+	if err != nil || !instance.Revoked || instance.Generation != 2 || instance.RevocationEpoch != 2 || instance.PluginCredentialRef != "" {
+		t.Fatalf("migrated private instance=%+v error=%v", instance, err)
+	}
+	after := privateRevocationPublicDevice(t, store, privateRevocationProviderDevice)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("private migration changed public device/allocation: before=%+v after=%+v", before, after)
+	}
+	assertPrivateRevocationAuditCount(t, store, 0)
+	var publicAllocations int
+	if err := store.db.QueryRow(`SELECT count(*) FROM relay_allocations`).Scan(&publicAllocations); err != nil || publicAllocations != 1 {
+		t.Fatalf("private migration touched public allocations: count=%d error=%v", publicAllocations, err)
 	}
 }
 
@@ -319,7 +354,7 @@ func seedPrivateRevocationLedger(t *testing.T, store *Store) {
 	}
 	if err := ledger.CreatePrivateRelayInstance("owner", privateaccess.PrivateRelayInstance{
 		InstanceID: "private-instance-provider", DeviceID: privateRevocationProviderDevice,
-		AdmissionCredentialRef: "vault:admission-provider", BindPort: 37420,
+		AdmissionCredentialRef: "vault:admission-provider", PluginCredentialRef: "vault:plugin-provider", BindPort: 37420,
 	}); err != nil {
 		t.Fatalf("create private relay instance: %v", err)
 	}
@@ -526,7 +561,7 @@ func assertPrivateRevocationSnapshot(t *testing.T, db *sql.DB, want privateRevoc
 func privateRevocationInstance(t *testing.T, db *sql.DB, deviceID string) privateRevocationInstanceState {
 	t.Helper()
 	var state privateRevocationInstanceState
-	if err := db.QueryRow(`SELECT purpose,admission_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at FROM private_relay_instances WHERE device_id=?`, deviceID).Scan(&state.Purpose, &state.AdmissionRef, &state.BindPort, &state.Generation, &state.RevocationEpoch, &state.Revoked, &state.RevokedAt); err != nil {
+	if err := db.QueryRow(`SELECT purpose,admission_credential_ref,plugin_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at FROM private_relay_instances WHERE device_id=?`, deviceID).Scan(&state.Purpose, &state.AdmissionRef, &state.PluginRef, &state.BindPort, &state.Generation, &state.RevocationEpoch, &state.Revoked, &state.RevokedAt); err != nil {
 		t.Fatalf("read private relay instance: %v", err)
 	}
 	return state
@@ -541,7 +576,7 @@ func assertPrivateRevocationInstance(t *testing.T, db *sql.DB, revoked bool, now
 		wantGeneration, wantEpoch = 2, 2
 		wantRevokedAt = now.UTC().UnixNano()
 	}
-	if state.Purpose != privateaccess.PrivatePurpose || state.AdmissionRef != "vault:admission-provider" || state.BindPort != 37420 || state.Generation != wantGeneration || state.RevocationEpoch != wantEpoch || state.Revoked != revoked || state.RevokedAt != wantRevokedAt {
+	if state.Purpose != privateaccess.PrivatePurpose || state.AdmissionRef != "vault:admission-provider" || state.PluginRef != "vault:plugin-provider" || state.BindPort != 37420 || state.Generation != wantGeneration || state.RevocationEpoch != wantEpoch || state.Revoked != revoked || state.RevokedAt != wantRevokedAt {
 		t.Fatalf("private instance state=%+v revoked=%v", state, revoked)
 	}
 }

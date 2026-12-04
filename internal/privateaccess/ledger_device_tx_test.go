@@ -124,7 +124,7 @@ func TestRevokeDeviceInTxCounterExhaustionRollsBackEveryWrite(t *testing.T) {
 				}
 				defer ledger.Close()
 				setupDeviceTransactionLedger(t, ledger, now)
-				if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "instance", DeviceID: "provider", AdmissionCredentialRef: "vault:admission", BindPort: 37081}); err != nil {
+				if err := ledger.CreatePrivateRelayInstance("owner", PrivateRelayInstance{InstanceID: "instance", DeviceID: "provider", AdmissionCredentialRef: "vault:admission", PluginCredentialRef: "vault:plugin", BindPort: 37081}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := ledger.db.Exec(`CREATE TABLE tx_sentinel(value TEXT)`); err != nil {

@@ -216,19 +216,20 @@ func validStoredGrantCredentialRefs(grant privateaccess.LedgerGrant) bool {
 // createPrivateRelayInstance is an internal allocation method, not an HTTP or
 // lifecycle endpoint. The caller supplies the explicit port; no service starts.
 func (p *privateStore) createPrivateRelayInstance(owner, instanceID, deviceID string, bindPort int) (result privateaccess.PrivateRelayInstance, returnErr error) {
-	refs, err := p.generatePrivateCredentials(1)
+	refs, err := p.generatePrivateCredentials(2)
 	if err != nil {
 		return result, err
 	}
 	admissionRef := refs[0]
+	pluginRef := refs[1]
 	defer func() {
-		if returnErr != nil || result.AdmissionCredentialRef != admissionRef {
+		if returnErr != nil || result.AdmissionCredentialRef != admissionRef || result.PluginCredentialRef != pluginRef {
 			if cleanupErr := p.discardSecretsIfOrphan(refs); cleanupErr != nil {
 				returnErr = errors.Join(returnErr, cleanupErr)
 			}
 		}
 	}()
-	input := privateaccess.PrivateRelayInstance{InstanceID: instanceID, DeviceID: deviceID, AdmissionCredentialRef: admissionRef, BindPort: bindPort}
+	input := privateaccess.PrivateRelayInstance{InstanceID: instanceID, DeviceID: deviceID, AdmissionCredentialRef: admissionRef, PluginCredentialRef: pluginRef, BindPort: bindPort}
 	if err := p.ledger.CreatePrivateRelayInstance(owner, input); err != nil {
 		return result, err
 	}
@@ -331,6 +332,8 @@ func (p *privateStore) reconcileVault() error {
 		OR typeof(i.revoked)<>'integer' OR i.revoked NOT IN (0,1)
 		OR typeof(i.revoked_at)<>'integer' OR i.revoked_at<0
 		OR (i.revoked=0 AND i.revoked_at<>0) OR (i.revoked=1 AND i.revoked_at=0)
+		OR (i.revoked=0 AND i.plugin_credential_ref='')
+		OR (i.plugin_credential_ref<>'' AND i.admission_credential_ref=i.plugin_credential_ref)
 		OR NOT EXISTS(SELECT 1 FROM private_experimental_endpoints e WHERE e.role='provider' AND e.device_id=i.device_id)
 		OR (SELECT e.revoked FROM private_experimental_endpoints e WHERE e.role='provider' AND e.device_id=i.device_id)<>i.revoked
 		OR EXISTS(SELECT 1 FROM private_ledger_device_tombstones t WHERE t.device_id=i.device_id)<>i.revoked`).Scan(&invalidInstances); err != nil {
@@ -339,17 +342,31 @@ func (p *privateStore) reconcileVault() error {
 	if invalidInstances != 0 {
 		return errors.New("private relay instance generation or revocation state is inconsistent")
 	}
-	instanceRows, err := p.db.Query(`SELECT admission_credential_ref FROM private_relay_instances`)
+	instanceRows, err := p.db.Query(`SELECT admission_credential_ref,plugin_credential_ref,revoked FROM private_relay_instances`)
 	if err != nil {
 		return err
 	}
 	for instanceRows.Next() {
-		var ref string
-		if err := instanceRows.Scan(&ref); err != nil {
+		var admissionRef, pluginRef string
+		var revoked bool
+		if err := instanceRows.Scan(&admissionRef, &pluginRef, &revoked); err != nil {
 			_ = instanceRows.Close()
 			return err
 		}
-		if err := addReference(ref); err != nil {
+		if err := addReference(admissionRef); err != nil {
+			_ = instanceRows.Close()
+			return err
+		}
+		if pluginRef == "" {
+			// v6 migration has already fenced legacy active rows. Only that
+			// terminal compatibility path may omit a plugin credential.
+			if !revoked {
+				_ = instanceRows.Close()
+				return errors.New("active private relay instance lacks plugin credential")
+			}
+			continue
+		}
+		if err := addReference(pluginRef); err != nil {
 			_ = instanceRows.Close()
 			return err
 		}
@@ -471,7 +488,7 @@ func (p *privateStore) discardSecretIfOrphan(ref string) error {
 	var count int
 	if err := p.db.QueryRow(`SELECT
 		(SELECT count(*) FROM access_grants WHERE secret_ref=? OR provider_credential_ref=? OR visitor_credential_ref=?)
-		+ (SELECT count(*) FROM private_relay_instances WHERE admission_credential_ref=?)`, ref, ref, ref, ref).Scan(&count); err != nil {
+		+ (SELECT count(*) FROM private_relay_instances WHERE admission_credential_ref=? OR plugin_credential_ref=?)`, ref, ref, ref, ref, ref).Scan(&count); err != nil {
 		return err
 	}
 	if count != 0 {
