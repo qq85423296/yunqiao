@@ -27,74 +27,97 @@ func (p *privateStore) authorizationLoader(optional ...privateAuthorizationResol
 	failure := func(context.Context, string, string, time.Time) (privateaccess.AuthorizationSnapshot, error) {
 		return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
 	}
-	if len(optional) > 1 || p == nil || p.db == nil || len(optional) == 1 && optional[0] == nil {
+	resolve, ok := p.authorizationSecretResolver(optional)
+	if !ok {
 		return failure
 	}
-	var resolve privateAuthorizationResolver
-	if len(optional) == 1 {
-		resolve = optional[0]
-	} else {
-		if p.vault == nil {
-			return failure
-		}
-		resolve = p.vault.Resolve
-	}
 	return func(ctx context.Context, instanceID, grantID string, now time.Time) (privateaccess.AuthorizationSnapshot, error) {
-		if ctx == nil || now.IsZero() || !validAuthorizationID(instanceID) || !validAuthorizationID(grantID) {
-			return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
-		}
-		tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		snapshot, _, err := p.loadCommittedAuthorization(ctx, instanceID, grantID, now, resolve)
 		if err != nil {
 			return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
 		}
-		committed := false
-		defer func() {
-			if !committed {
-				_ = tx.Rollback()
-			}
-		}()
-		state, err := readAuthorizationDurableState(ctx, tx, instanceID, grantID, now)
-		if err != nil {
-			return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
-		}
-		var values [privateAuthorizationSecretRoles][]byte
-		defer func() {
-			for _, value := range values {
-				clear(value)
-			}
-		}()
-		// Resolve while the same read transaction remains open. No ledger lock or
-		// multi-query ledger getter is involved, and the default resolver performs
-		// only Vault file operations.
-		for i, ref := range state.refs {
-			values[i], err = resolve(ref)
-			if err != nil {
-				return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
-			}
-		}
-		if !validAuthorizationSecretSet(state.refs, values) {
-			return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
-		}
-		if err := tx.Commit(); err != nil {
-			return privateaccess.AuthorizationSnapshot{}, privateaccess.ErrAuthorizationUnavailable
-		}
-		committed = true
-
-		// Do not allocate printable secret values until COMMIT succeeds. The raw
-		// resolved buffers are cleared on every return path above and below.
-		state.policy.ProviderCredential = privateaccess.PrivateSecret{Ref: state.refs[2], Value: hex.EncodeToString(values[2])}
-		state.policy.VisitorCredential = privateaccess.PrivateSecret{Ref: state.refs[3], Value: hex.EncodeToString(values[3])}
-		state.policy.GrantSecret = privateaccess.PrivateSecret{Ref: state.refs[4], Value: hex.EncodeToString(values[4])}
-		return privateaccess.AuthorizationSnapshot{
-			Policy:                  state.policy,
-			PluginCredential:        privateaccess.PrivateSecret{Ref: state.refs[1], Value: hex.EncodeToString(values[1])},
-			Binding:                 state.binding,
-			InstanceGeneration:      state.generation,
-			InstanceRevocationEpoch: state.revocationEpoch,
-			OwnerID:                 state.ownerID,
-			ServiceID:               state.serviceID,
-		}, nil
+		return snapshot, nil
 	}
+}
+
+// authorizationSecretResolver applies the same optional-seam rules to both the
+// legacy snapshot loader and the complete private lease binding loader.
+func (p *privateStore) authorizationSecretResolver(optional []privateAuthorizationResolver) (privateAuthorizationResolver, bool) {
+	if len(optional) > 1 || p == nil || p.db == nil || len(optional) == 1 && optional[0] == nil {
+		return nil, false
+	}
+	if len(optional) == 1 {
+		return optional[0], true
+	}
+	if p.vault == nil {
+		return nil, false
+	}
+	return p.vault.Resolve, true
+}
+
+// loadCommittedAuthorization reads every durable field and resolves all five
+// secrets in one read transaction. Neither the legacy loader nor the private
+// lease loader performs a post-snapshot getter. Printable secret values are
+// allocated only after COMMIT succeeds.
+func (p *privateStore) loadCommittedAuthorization(ctx context.Context, instanceID, grantID string, now time.Time, resolve privateAuthorizationResolver) (privateaccess.AuthorizationSnapshot, authorizationDurableState, error) {
+	failure := func() (privateaccess.AuthorizationSnapshot, authorizationDurableState, error) {
+		return privateaccess.AuthorizationSnapshot{}, authorizationDurableState{}, privateaccess.ErrAuthorizationUnavailable
+	}
+	if ctx == nil || now.IsZero() || !validAuthorizationID(instanceID) || !validAuthorizationID(grantID) {
+		return failure()
+	}
+	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return failure()
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	state, err := readAuthorizationDurableState(ctx, tx, instanceID, grantID, now)
+	if err != nil {
+		return failure()
+	}
+	var values [privateAuthorizationSecretRoles][]byte
+	defer func() {
+		for _, value := range values {
+			clear(value)
+		}
+	}()
+	// Resolve while the same read transaction remains open. No ledger lock or
+	// multi-query ledger getter is involved, and the default resolver performs
+	// only Vault file operations.
+	for i, ref := range state.refs {
+		values[i], err = resolve(ref)
+		if err != nil {
+			return failure()
+		}
+	}
+	if !validAuthorizationSecretSet(state.refs, values) {
+		return failure()
+	}
+	if err := tx.Commit(); err != nil {
+		return failure()
+	}
+	committed = true
+
+	// Do not allocate printable secret values until COMMIT succeeds. The raw
+	// resolved buffers are cleared on every return path above and below.
+	policy := state.policy
+	policy.ProviderCredential = privateaccess.PrivateSecret{Ref: state.refs[2], Value: hex.EncodeToString(values[2])}
+	policy.VisitorCredential = privateaccess.PrivateSecret{Ref: state.refs[3], Value: hex.EncodeToString(values[3])}
+	policy.GrantSecret = privateaccess.PrivateSecret{Ref: state.refs[4], Value: hex.EncodeToString(values[4])}
+	return privateaccess.AuthorizationSnapshot{
+		Policy:                  policy,
+		PluginCredential:        privateaccess.PrivateSecret{Ref: state.refs[1], Value: hex.EncodeToString(values[1])},
+		Binding:                 state.binding,
+		InstanceGeneration:      state.generation,
+		InstanceRevocationEpoch: state.revocationEpoch,
+		OwnerID:                 state.ownerID,
+		ServiceID:               state.serviceID,
+	}, state, nil
 }
 
 type authorizationInteger struct {
@@ -141,7 +164,13 @@ type authorizationDurableState struct {
 	revocationEpoch uint64
 	ownerID         string
 	serviceID       string
-	refs            [privateAuthorizationSecretRoles]string
+	serviceRevision uint64
+	visitorDeviceID string
+	// target retains the persisted host:port spelling. The legacy snapshot uses
+	// authorizationTarget's normalized IP; strict private wire validation must
+	// still be able to reject mapped or noncanonical input without Unmap.
+	target string
+	refs   [privateAuthorizationSecretRoles]string
 }
 
 func readAuthorizationDurableState(ctx context.Context, tx *sql.Tx, instanceID, grantID string, now time.Time) (authorizationDurableState, error) {
@@ -237,6 +266,9 @@ func readAuthorizationDurableState(ctx context.Context, tx *sql.Tx, instanceID, 
 		revocationEpoch: uint64(instance.revocationEpoch.value),
 		ownerID:         provider.ownerID,
 		serviceID:       service.id,
+		serviceRevision: uint64(service.revision.value),
+		visitorDeviceID: visitor.deviceID,
+		target:          service.target,
 		refs: [privateAuthorizationSecretRoles]string{
 			instance.admissionRef, instance.pluginRef, grant.providerRef, grant.visitorRef, grant.secretRef,
 		},
