@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -429,6 +430,262 @@ func TestLedgerV5InstanceMigrationFailureRollsBackAtomically(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLedgerV5MultiDeviceMigrationWithoutFaultFencesEveryDevice(t *testing.T) {
+	path := makeLegacyV5MultiDeviceInstanceFixture(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotLegacyV5MultiDeviceState(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 4, 9, 30, 0, 123456789, time.UTC)
+	ledger, err := OpenLedgerWithClock(path, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	var version, pluginColumns int
+	if err := ledger.db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.db.QueryRow(`SELECT count(*) FROM pragma_table_info('private_relay_instances') WHERE name='plugin_credential_ref'`).Scan(&pluginColumns); err != nil {
+		t.Fatal(err)
+	}
+	if version != 6 || pluginColumns != 1 {
+		t.Fatalf("valid multi-device fixture did not migrate: version=%d plugin columns=%d", version, pluginColumns)
+	}
+	for _, expected := range []struct {
+		deviceID   string
+		instanceID string
+		generation int64
+		epoch      int64
+		serviceID  string
+		grantID    string
+	}{
+		{deviceID: "legacy-active", instanceID: "active-instance", generation: 4, epoch: 5, serviceID: "legacy-service", grantID: "legacy-grant"},
+		{deviceID: "legacy-z-invalid", instanceID: "later-instance", generation: 6, epoch: 7, serviceID: "later-service", grantID: "later-grant"},
+	} {
+		instance, err := ledger.PrivateRelayInstanceByDevice(expected.deviceID)
+		if err != nil || instance.InstanceID != expected.instanceID || !instance.Revoked || instance.Generation != expected.generation || instance.RevocationEpoch != expected.epoch || instance.RevokedAt.UnixNano() != now.UnixNano() || instance.PluginCredentialRef != "" {
+			t.Fatalf("control instance %s=%+v error=%v", expected.deviceID, instance, err)
+		}
+		endpoint, err := ledger.ExperimentalEndpointByID(EndpointProvider, expected.deviceID)
+		if err != nil || !endpoint.Revoked || endpoint.Revision != 2 {
+			t.Fatalf("control endpoint %s=%+v error=%v", expected.deviceID, endpoint, err)
+		}
+		service, err := ledger.Service(expected.serviceID)
+		if err != nil || !service.Revoked || service.Revision != 2 {
+			t.Fatalf("control service %s=%+v error=%v", expected.serviceID, service, err)
+		}
+		grant, err := ledger.Grant(expected.grantID)
+		if err != nil || !grant.Revoked || !grant.EnforcementPending || grant.Epoch != 2 || grant.Revision != 2 {
+			t.Fatalf("control grant %s=%+v error=%v", expected.grantID, grant, err)
+		}
+		var grantRevokedAt int64
+		if err := ledger.db.QueryRow(`SELECT revoked_at FROM access_grants WHERE id=?`, expected.grantID).Scan(&grantRevokedAt); err != nil || grantRevokedAt != now.UnixNano() {
+			t.Fatalf("control grant revocation time %s=%d error=%v", expected.grantID, grantRevokedAt, err)
+		}
+		var tombstone int64
+		if err := ledger.db.QueryRow(`SELECT revoked_at FROM private_ledger_device_tombstones WHERE device_id=?`, expected.deviceID).Scan(&tombstone); err != nil || tombstone != now.UnixNano() {
+			t.Fatalf("control tombstone %s=%d error=%v", expected.deviceID, tombstone, err)
+		}
+	}
+	afterPublicDevices := readLegacyV5MultiDeviceRows(t, ledger.db, `SELECT quote(device_id)||'|'||quote(status)||'|'||quote(desired_revision) FROM devices ORDER BY device_id`)
+	afterPublicRelays := readLegacyV5MultiDeviceRows(t, ledger.db, `SELECT quote(relay_instance_id)||'|'||quote(device_id)||'|'||quote(desired_state) FROM relay_allocations ORDER BY relay_instance_id`)
+	afterPublicAudit := readLegacyV5MultiDeviceRows(t, ledger.db, `SELECT quote(id)||'|'||quote(action)||'|'||quote(result) FROM audit ORDER BY id`)
+	if !reflect.DeepEqual(afterPublicDevices, before.PublicDevices) || !reflect.DeepEqual(afterPublicRelays, before.PublicRelays) || !reflect.DeepEqual(afterPublicAudit, before.PublicAudit) {
+		t.Fatalf("control changed public state: devices=%v/%v relays=%v/%v audit=%v/%v", before.PublicDevices, afterPublicDevices, before.PublicRelays, afterPublicRelays, before.PublicAudit, afterPublicAudit)
+	}
+}
+
+func TestLedgerV5MultiDeviceMigrationFailureRollsBackEarlierFence(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		table       string
+		where       string
+		poisonValue string
+	}{
+		{name: "grant revision max", table: "access_grants", where: "id='later-grant'", poisonValue: "9223372036854775807"},
+		{name: "grant revision real", table: "access_grants", where: "id='later-grant'", poisonValue: "1.5"},
+		{name: "service revision max", table: "private_services", where: "id='later-service'", poisonValue: "9223372036854775807"},
+		{name: "service revision real", table: "private_services", where: "id='later-service'", poisonValue: "1.5"},
+		{name: "endpoint revision max", table: "private_experimental_endpoints", where: "role='provider' AND device_id='legacy-z-invalid'", poisonValue: "9223372036854775807"},
+		{name: "endpoint revision real", table: "private_experimental_endpoints", where: "role='provider' AND device_id='legacy-z-invalid'", poisonValue: "1.5"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := makeLegacyV5MultiDeviceInstanceFixture(t)
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The later counter is valid during the migration-wide instance
+			// preflight. Only the first device's real instance fence arms the
+			// failure, so an early global rejection cannot make this test pass.
+			trigger := `CREATE TRIGGER legacy_v5_multidevice_fence_probe
+				AFTER UPDATE OF revoked ON private_relay_instances
+				WHEN OLD.device_id='legacy-active' AND OLD.revoked=0 AND NEW.revoked=1
+				 AND NEW.generation=OLD.generation+1 AND NEW.revocation_epoch=OLD.revocation_epoch+1
+				 AND NOT EXISTS(SELECT 1 FROM legacy_v5_multidevice_probe)
+				 AND EXISTS(SELECT 1 FROM ` + test.table + ` WHERE ` + test.where + ` AND revoked=0 AND revision=1 AND typeof(revision)='integer')
+				BEGIN
+				 INSERT INTO legacy_v5_multidevice_probe VALUES('first fence armed later counter');
+				 UPDATE ` + test.table + ` SET revision=` + test.poisonValue + ` WHERE ` + test.where + `;
+				END`
+			if _, err := db.Exec(trigger); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotLegacyV5MultiDeviceState(t, db)
+			activeDevices := readLegacyV5MultiDeviceRows(t, db, `SELECT quote(device_id) FROM private_relay_instances WHERE revoked=0 ORDER BY device_id`)
+			if want := []string{`'legacy-active'`, `'legacy-z-invalid'`}; !reflect.DeepEqual(activeDevices, want) {
+				t.Fatalf("active device order=%v want=%v", activeDevices, want)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			now := time.Date(2026, 12, 4, 9, 30, 0, 123456789, time.UTC)
+			failed, err := OpenLedgerWithClock(path, func() time.Time { return now })
+			if failed != nil {
+				_ = failed.Close()
+				t.Fatal("failed migration returned an open ledger")
+			}
+			// The armed counter is the only ErrLedgerConflict source in this
+			// fixture. Reaching it proves the later device entered its private
+			// revocation after the first device's fence trigger had executed.
+			if !errors.Is(err, ErrLedgerConflict) {
+				t.Fatalf("later device counter error=%v, want ErrLedgerConflict", err)
+			}
+
+			db, err = sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			after := snapshotLegacyV5MultiDeviceState(t, db)
+			if !reflect.DeepEqual(after, before) {
+				t.Fatalf("multi-device migration left partial state:\nbefore=%#v\nafter=%#v", before, after)
+			}
+			if after.Version != 5 || after.PluginColumns != 0 {
+				t.Fatalf("partial schema migration version=%d plugin columns=%d", after.Version, after.PluginColumns)
+			}
+			// Zero alone would not prove execution; together with the
+			// trigger-armed ErrLedgerConflict above it proves both that the first
+			// fence ran and that even this probe write was rolled back.
+			if len(after.Probe) != 0 {
+				t.Fatalf("fence probe survived rollback: %v", after.Probe)
+			}
+		})
+	}
+}
+
+type legacyV5MultiDeviceSnapshot struct {
+	Version       int
+	PluginColumns int
+	Objects       []string
+	Instances     []string
+	Endpoints     []string
+	Tombstones    []string
+	Grants        []string
+	Services      []string
+	Operations    []string
+	Evidence      []string
+	Leases        []string
+	PublicDevices []string
+	PublicRelays  []string
+	PublicAudit   []string
+	Probe         []string
+}
+
+func makeLegacyV5MultiDeviceInstanceFixture(t *testing.T) string {
+	t.Helper()
+	path := makeLegacyV5InstanceFixture(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO private_experimental_endpoints VALUES('provider','legacy-z-invalid','','owner',1,1,0,1)`,
+		`INSERT INTO private_services VALUES('later-service','legacy-z-invalid','later','127.0.0.1:81',1,0)`,
+		`INSERT INTO access_grants(id,service_id,client_id,secret_ref,expires_at,epoch,revision,revoked,enforcement_pending,revoked_at,provider_credential_ref,visitor_credential_ref) VALUES('later-grant','later-service','later-client','vault:later-secret',4102444800000000000,1,1,0,0,0,'vault:later-provider','vault:later-visitor')`,
+		`INSERT INTO private_relay_instances(instance_id,device_id,purpose,admission_credential_ref,bind_port,generation,revocation_epoch,revoked,revoked_at) VALUES('later-instance','legacy-z-invalid','private-access','vault:later-admission',37063,5,6,0,0)`,
+		`CREATE TABLE devices(device_id TEXT PRIMARY KEY,status TEXT NOT NULL,desired_revision INTEGER NOT NULL)`,
+		`INSERT INTO devices VALUES('public-device','ready',7)`,
+		`CREATE TABLE relay_allocations(relay_instance_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,desired_state TEXT NOT NULL)`,
+		`INSERT INTO relay_allocations VALUES('public-relay','public-device','desired_running')`,
+		`CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT NOT NULL,result TEXT NOT NULL)`,
+		`CREATE TABLE legacy_v5_multidevice_probe(event TEXT NOT NULL)`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			_ = db.Close()
+			t.Fatalf("multi-device v5 fixture: %v", err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readLegacyV5MultiDeviceRows(t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatal(err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func snapshotLegacyV5MultiDeviceState(t *testing.T, db *sql.DB) legacyV5MultiDeviceSnapshot {
+	t.Helper()
+	var state legacyV5MultiDeviceSnapshot
+	if err := db.QueryRow(`SELECT version FROM private_ledger_schema`).Scan(&state.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('private_relay_instances') WHERE name='plugin_credential_ref'`).Scan(&state.PluginColumns); err != nil {
+		t.Fatal(err)
+	}
+	queries := []struct {
+		query string
+		rows  *[]string
+	}{
+		{`SELECT quote(type)||'|'||quote(name)||'|'||quote(coalesce(sql,'')) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name`, &state.Objects},
+		{`SELECT quote(instance_id)||'|'||quote(device_id)||'|'||quote(purpose)||'|'||quote(admission_credential_ref)||'|'||quote(bind_port)||'|'||quote(generation)||'|'||quote(revocation_epoch)||'|'||quote(revoked)||'|'||quote(revoked_at) FROM private_relay_instances ORDER BY device_id`, &state.Instances},
+		{`SELECT quote(role)||'|'||quote(device_id)||'|'||quote(client_id)||'|'||quote(owner_id)||'|'||quote(private_preview)||'|'||quote(experimental)||'|'||quote(revoked)||'|'||quote(revision) FROM private_experimental_endpoints ORDER BY role,device_id,client_id`, &state.Endpoints},
+		{`SELECT quote(device_id)||'|'||quote(revoked_at) FROM private_ledger_device_tombstones ORDER BY device_id`, &state.Tombstones},
+		{`SELECT quote(id)||'|'||quote(service_id)||'|'||quote(client_id)||'|'||quote(secret_ref)||'|'||quote(expires_at)||'|'||quote(epoch)||'|'||quote(revision)||'|'||quote(revoked)||'|'||quote(enforcement_pending)||'|'||quote(revoked_at)||'|'||quote(provider_credential_ref)||'|'||quote(visitor_credential_ref) FROM access_grants ORDER BY id`, &state.Grants},
+		{`SELECT quote(id)||'|'||quote(device_id)||'|'||quote(name)||'|'||quote(target)||'|'||quote(revision)||'|'||quote(revoked) FROM private_services ORDER BY id`, &state.Services},
+		{`SELECT quote(actor)||'|'||quote(interface)||'|'||quote(target)||'|'||quote(key)||'|'||quote(digest)||'|'||quote(operation_id)||'|'||quote(created_at)||'|'||quote(result) FROM private_ledger_operations ORDER BY actor,interface,target,key`, &state.Operations},
+		{`SELECT quote(grant_id)||'|'||quote(device_id)||'|'||quote(epoch)||'|'||quote(kind)||'|'||quote(observed_at)||'|'||quote(lease_deadline) FROM private_ledger_evidence ORDER BY grant_id,device_id,epoch,kind,observed_at`, &state.Evidence},
+		{`SELECT quote(grant_id)||'|'||quote(device_id)||'|'||quote(epoch)||'|'||quote(deadline) FROM private_ledger_leases ORDER BY grant_id`, &state.Leases},
+		{`SELECT quote(device_id)||'|'||quote(status)||'|'||quote(desired_revision) FROM devices ORDER BY device_id`, &state.PublicDevices},
+		{`SELECT quote(relay_instance_id)||'|'||quote(device_id)||'|'||quote(desired_state) FROM relay_allocations ORDER BY relay_instance_id`, &state.PublicRelays},
+		{`SELECT quote(id)||'|'||quote(action)||'|'||quote(result) FROM audit ORDER BY id`, &state.PublicAudit},
+		{`SELECT quote(event) FROM legacy_v5_multidevice_probe ORDER BY event`, &state.Probe},
+	}
+	for _, query := range queries {
+		*query.rows = readLegacyV5MultiDeviceRows(t, db, query.query)
+	}
+	return state
 }
 
 func TestPrivateRelayInstanceConstraintsAndDeviceFence(t *testing.T) {
