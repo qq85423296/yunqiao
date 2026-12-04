@@ -154,7 +154,7 @@ P0-PRIVATE-01 的本地协议契约须先经独立复核通过，再开始本阶
 | T2 | 私有 renderer 的 server/client 环境隔离、独立 plugin secret、进程执行器；本地提交 `c4ba3da` | renderer/runner 单元测试及官方配置验证不是可信实例启动接线 |
 | T3 | 单 readTx 加载 durable policy/五角色秘密：`ec51a96`；fresh load→plugin auth→RuntimePermit→Policy 的逐操作适配器与永久 RunID conflict fence：`9d4b517` | 生产 RuntimePermit、manager 私有 frps handler/listener 和旧控制真正关闭仍未接线；Login 不是 native auth/connected |
 | T4A | 独立完整绑定/lease/revocation/ACK wire、严格 JSON、摘要、raw RFC3339/IP 验证：`849dd8f` | DTO 不签发许可、不认证传输、不接受执行 ACK 为可信事实 |
-| T4B | 已分派 task-20：同一 readTx 返回完整 wire binding 与授权快照，包含 ServiceRevision/真实 VisitorDeviceID | 开发中，尚未独立验收或提交 |
+| T4B | task-20 已独立复验并限定提交 `690be2a`：同一 readTx 返回完整 wire binding 与授权快照，包含 ServiceRevision/真实 VisitorDeviceID；严格 wire target 转换不改变旧 loader | 仅 durable loader；尚无签发、可信启动、permit 或生产认证传输 |
 | T4C | 已完成只读设计复核：可信 current frps Start + 实际 process-local issuance/monotonic deadline | 待开发、待生产接线，不得以设计或 fake permit 声称实现 |
 | T5 | 既有 inert Gate、协调器、持久账本模块保留 | connector 独立私有进程、持久 terminal fence、认证 revoke/ACK、实际数据流截止尚未串联 |
 
@@ -163,7 +163,8 @@ P0-PRIVATE-01 的本地协议契约须先经独立复核通过，再开始本阶
 - 授权加载器冻结树：15 顶层 + 165 子测试、2 packages pass、0 fail/skip；最初漏 `web/` 的 setup failure 保留，补依赖后的成功另存。见[授权加载器记录](../validation/private-authorization-loader-local.md)。
 - 适配器冻结树包含原始 alias probe 和新增旧绑定 teardown probe：16 顶层 + 101 子测试、0 fail/skip。记录原先误接受大小写 secret aliases，以及误对 incoming 而非 old binding 发 teardown 的 RED/GREEN，不隐去初版错误。见[插件适配器记录](../validation/private-plugin-adapter-local.md)。
 - syncmodel 完整包：23 顶层 + 483 子测试、0 fail/skip；私有集合为 15+479。新增拒绝 `±00:60`、逗号小数及 link-local；非 UTC/monotonic 时间只保证 instant Equal。见[私有协议记录](../validation/private-wire-contract-local.md)。
-- 全仓 `go test -json -p=1 ./... -run '^$' -count=1 -timeout=90s`：15 包 compile-only pass、0 测试执行、0 fail；`go vet ./...` 退出 0。这不是最新全仓测试主体的执行结果。
+- T4B 与旧 T17 联合：主代理单轮 27 顶层 + 273 子测试、五轮 135+1365，均 0 fail/skip；单轮 T4B 子集为 12+108。另通过 wire 定向回归、三包及全仓 vet。第二国产代理只读审查未见生产阻断项。第五 resolver 屏障未记录逐查询事务身份，结论结合源码同 Tx 审查，不能称为对所有拆事务假实现的完备检验。见[完整绑定加载器独立复验](../validation/private-lease-authorization-local.md#7-主代理独立复验与第二审查)。
+- 全仓 `go test -json -p=1 ./... -run '^$' -count=1 -timeout=90s`：15 包 compile-only pass、0 测试执行、0 fail；`go vet ./...` 退出 0。T4B 提交前再次独立执行通过；这不是最新全仓测试主体的执行结果。
 
 ### T4C 开发约束
 
@@ -173,5 +174,7 @@ P0-PRIVATE-01 的本地协议契约须先经独立复核通过，再开始本阶
 4. loader readTx 完成释放后才进入 ledger/runtime；registry 锁内不得调用 SQL/ledger/Vault。对启动/签发竞争采用先捕获 boot、锁外持久化、回锁重新核对 boot 的方式，错配 fail closed。
 5. GrantID 作为不可逆 terminal latch 的键，保留完整绑定。到期、撤销、绑定冲突、实例停止/重启后，新 LeaseID、更高 epoch、wall 回拨均不得复活原 GrantID；恢复需新 GrantID 及完整新授权链。重启不从 durable lease 恢复许可。
 6. wire 对 mapped IP 比现有 Gate 更严格，T4B 明确拒绝，不能静默 Unmap 或放宽。ACK 结构验证不清 pending，只有可信源端 owned-Gate 关闭、Done、零活动连接及认证完整匹配后才可作为执行证据。
+7. `LeaseIssuance` 若新增，必须是字段非导出的 opaque process-local 值，并由当前 Ledger 验证实例身份、当前成功签发 serial、grant/device/epoch 和实际内存双 deadline；可构造的 exported tuple/deadline 不是 provenance。普通复制旧值、同 tuple/同 deadline 重签、不同 Ledger 实例、重启恢复均须拒绝；序号耗尽 fail closed。该 API 尚未实现。
+8. monotonic deadline 直接保留 `time.Time` 内存值，不经 UTC/UnixNano/JSON 往返重建；生产 `time.Now` 与仅 wall 的 fake clock 分别记录。正常同绑定续租的发布/Permit 并发必须区分“旧签发证据被合法新签发取代”与真正 binding/boot 冲突，避免每次续租都误触永久 terminal；但旧证据也绝不能覆盖新 serial。Close 后旧 Ledger 证据失效及所有撤销路径的内存失效需明确测试，不能只验证静态 tuple。
 
 本轮没有 push/发布、安装、服务修改或公网暴露。真实官方 frp 私有完整接线、跨设备 Linux/fnOS/Windows、30 秒租约/10 秒续租、撤销≤5秒/控制链路丢失≤35秒、XTCP、race 均仍 `not_run`；完整 `V03-F07` 与 `P0-PRIVATE` 保持未验收。
