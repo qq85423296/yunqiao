@@ -1,31 +1,59 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import {
+  cacheDir, cacheTempDir, findAvailablePort, portFree, sleep,
+  spawnTracked, stopProcess, TEST_HOST, waitForPortFree,
+} from './browser-process-helper.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const go = process.env.GO_BIN || '/tmp/yunqiao-go1.27.4/go/bin/go';
-const frpDir = '/tmp/yunqiao-frp-v0.72.0/frp_0.72.0_linux_amd64';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yunqiao-production-ui-'));
-const evidence = path.resolve('.impeccable/review/production');
-fs.mkdirSync(evidence, { recursive: true });
+function detectGoBinary() {
+  if (process.env.GO_BIN?.trim()) return process.env.GO_BIN.trim();
+  const toolchainRoot = path.join(root, '.cache', 'toolchains');
+  let candidates = [];
+  try {
+    candidates = fs.readdirSync(toolchainRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(toolchainRoot, entry.name, 'bin', 'go'))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  } catch {}
+  for (const candidate of candidates) {
+    try { fs.accessSync(candidate, fs.constants.X_OK); return candidate; } catch {}
+  }
+  return 'go';
+}
+const go = detectGoBinary();
+const frpDir = path.resolve(process.env.YQ_FRP_BIN_DIR || path.join(root, '.cache/review/frp-official/frp_0.72.0_linux_amd64'));
+const tmp = cacheTempDir(root, 'browser-production-runtime');
+const evidence = cacheDir(root, 'browser-production', 'evidence');
 const results = [];
 const processes = [];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const adminToken = 'local-ui-admin-token-not-for-production';
 const dbSecret = 'local-ui-db-secret-not-for-production-000000';
 const managerPort = 37300;
 const connectorPort = 37301;
-const managerURL = `http://127.0.0.1:${managerPort}`;
+const managerURL = `http://${TEST_HOST}:${managerPort}`;
+const diagnosticPort = 37950;
+const reservedPorts = [
+  managerPort, connectorPort, 37310,
+  ...Array.from({ length: 3 }, (_, index) => 37320 + index),
+  ...Array.from({ length: 3 }, (_, index) => 37330 + index),
+  ...Array.from({ length: 3 }, (_, index) => 37340 + index),
+  ...Array.from({ length: 3 }, (_, index) => 37350 + index),
+  ...Array.from({ length: 5 }, (_, index) => 37360 + index),
+  diagnosticPort,
+];
 let wsUrl;
+let chromePort;
+let managerStarted = false;
+let connectorStarted = false;
+let chromeStarted = false;
 
 function start(command, args, env = {}) {
-  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
-  processes.push(child);
-  child.stderr.on('data', () => {});
-  return child;
+  const tracked = spawnTracked(command, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
+  processes.push(tracked);
+  tracked.child.stderr.on('data', () => {});
+  return tracked;
 }
 async function getJSON(url, options = {}) {
   const response = await fetch(url, options);
@@ -45,14 +73,6 @@ async function waitURL(url, timeout = 12000) {
   }
   throw new Error(`Service not ready ${url}`);
 }
-async function portFree(port) {
-  return new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.once('error', () => resolve(false));
-    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
-  });
-}
-
 class Cdp {
   constructor() { this.id = 0; this.pending = new Map(); this.exceptions = []; }
   async connect() {
@@ -120,13 +140,41 @@ async function shot(name) {
 }
 
 let fatalError = null;
+const cleanupErrors = [];
+const portsReleased = {
+  manager: null,
+  connector: null,
+  chrome: null,
+  reservedPorts: Object.fromEntries(reservedPorts.map((port) => [String(port), null])),
+};
 try {
-  if (!(await portFree(managerPort)) || !(await portFree(connectorPort)) || !(await portFree(37310))) throw new Error('production UI test port is occupied');
+  if (go.includes(path.sep)) {
+    try { fs.accessSync(path.resolve(root, go), fs.constants.X_OK); }
+    catch { throw new Error(`not_run: Go 不可执行: ${go}；请设置 GO_BIN`); }
+  }
+  for (const binary of ['frps', 'frpc']) {
+    try { fs.accessSync(path.join(frpDir, binary), fs.constants.X_OK); }
+    catch { throw new Error(`not_run: 官方 ${binary} 不可执行: ${path.join(frpDir, binary)}；请设置 YQ_FRP_BIN_DIR`); }
+  }
+  for (const port of reservedPorts) {
+    if (!await portFree(port)) throw new Error(`production UI test port is occupied: ${TEST_HOST}:${port}`);
+  }
+  chromePort = await findAvailablePort({ exclude: reservedPorts });
   const managerBinary = path.join(tmp, 'yunqiao-manager');
   const connectorBinary = path.join(tmp, 'yunqiao-connector');
   for (const [output, pkg] of [[managerBinary, './cmd/yunqiao-manager'], [connectorBinary, './cmd/yunqiao-connector']]) {
-    const build = spawn(go, ['build', '-o', output, pkg], { cwd: root, env: process.env, stdio: 'inherit' });
-    await new Promise((resolve, reject) => { build.on('exit', code => code === 0 ? resolve() : reject(new Error(`go build ${pkg} failed ${code}`))); });
+    const build = spawnTracked(go, ['build', '-o', output, pkg], {
+      cwd: root,
+      env: { ...process.env, GOCACHE: process.env.GOCACHE || cacheDir(root, 'browser-production-go-build') },
+      stdio: 'inherit',
+      label: `go build ${pkg}`,
+    });
+    await build.done;
+    if (build.error) {
+      if (build.error.code === 'ENOENT') throw new Error(`not_run: Go 不可用: ${go}；请设置 GO_BIN`);
+      throw build.error;
+    }
+    if (build.exit?.code !== 0) throw new Error(`go build ${pkg} failed ${build.exit?.code ?? build.exit?.signal}`);
   }
   start(managerBinary, ['-addr', `127.0.0.1:${managerPort}`, '-public-url', managerURL,
     '-relay-addr', '127.0.0.1', '-db-path', path.join(tmp, 'manager.db'), '-work-dir', path.join(tmp, 'manager-work'),
@@ -135,6 +183,7 @@ try {
     '-remote-port-range-size', '5', '-max-instances', '3', '-frps-binary', `${frpDir}/frps`, '-skip-engine-start'], {
     YUNQIAO_ADMIN_TOKEN: adminToken, YUNQIAO_DB_SECRET: dbSecret,
   });
+  managerStarted = true;
   await waitURL(`${managerURL}/api/health`);
   const enrollment = await postJSON(`${managerURL}/api/v1/enrollments`, {}, true);
   start(connectorBinary, ['-addr', `127.0.0.1:${connectorPort}`, '-data-dir', path.join(tmp, 'connector-data'),
@@ -142,23 +191,30 @@ try {
     '-platform', 'linux', '-arch', 'amd64', '-frpc-binary', `${frpDir}/frpc`], {
     YUNQIAO_ENROLLMENT_SECRET: enrollment.secret,
   });
+  connectorStarted = true;
   await waitURL(`http://127.0.0.1:${connectorPort}/api/health`);
   const status = await getJSON(`http://127.0.0.1:${connectorPort}/api/status`);
   if (!status.bound) throw new Error('connector did not bind');
 
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'yunqiao-production-chrome-'));
+  const profile = path.join(tmp, 'chrome-profile');
+  fs.mkdirSync(profile, { recursive: true });
   const chrome = start(process.env.CHROME_PATH || path.join(root, 'prototype/chrome-no-sandbox.sh'), [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-    '--no-first-run', '--no-default-browser-check', '--mute-audio', '--disable-gpu',
+    '--headless=new', `--remote-debugging-address=${TEST_HOST}`, `--remote-debugging-port=${chromePort}`,
+    `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--disable-gpu',
     '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1440,900', 'about:blank',
   ]);
-  chrome.stderr.on('data', chunk => {
+  chromeStarted = true;
+  chrome.child.stderr.on('data', chunk => {
     const match = String(chunk).match(/DevTools listening on (ws:\/\/\S+)/);
     if (match) wsUrl = match[1];
   });
   const started = Date.now();
-  while (!wsUrl && Date.now() - started < 30000) await sleep(100);
-  if (!wsUrl) throw new Error('Chromium DevTools unavailable');
+  while (!wsUrl && Date.now() - started < 30000) {
+    if (chrome.error) throw new Error(`not_run: Chromium 启动失败: ${chrome.error.message}`);
+    if (chrome.exit) throw new Error(`not_run: Chromium 提前退出 (${chrome.exit.code ?? chrome.exit.signal})`);
+    await sleep(100);
+  }
+  if (!wsUrl) throw new Error(`not_run: Chromium DevTools unavailable at ${TEST_HOST}:${chromePort}`);
   cdp = new Cdp();
   await cdp.connect();
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true });
@@ -188,7 +244,7 @@ try {
   await click('[data-route="devices"]');
   await waitFor(`document.querySelector('.device-table')`);
   await check('真实 management_state 在线显示管理在线', `document.querySelector('#main-content').innerText.includes('管理在线')`);
-  await check('管理中心设备在通道之前且无独立诊断菜单', `document.querySelectorAll('.nav-item').length === 4 && document.querySelectorAll('.nav-item')[1].dataset.route === 'devices' && !document.querySelector('[data-route="diagnostics"]')`);
+  await check('管理中心设备在通道之前且无独立诊断菜单', `document.querySelectorAll('.nav-item').length === 5 && [...document.querySelectorAll('.nav-item')].map(item => item.dataset.route).join(',') === 'dashboard,devices,apps,tunnels,settings' && !document.querySelector('[data-route="diagnostics"]')`);
   await click('[data-route="settings"]');
   await check('设置页仅显示真实操作按钮', `document.querySelector('[data-action="refresh-health"]') && document.querySelector('[data-action="toggle-theme"]') && document.querySelector('[data-action="logout"]') && !document.body.innerText.includes('界面偏好')`);
 
@@ -204,7 +260,7 @@ try {
   await click('[data-action="new-tunnel"]');
   await check('真实新建通道在弹窗中打开', `document.querySelector('#task-dialog').open && document.querySelector('#task-dialog #tunnel-form')`);
   await setValue('#tunnel-name', '正式后端服务');
-  await setValue('#local-port', '8080');
+  await setValue('#local-port', String(diagnosticPort));
   await setValue('#custom-domain', 'production.test');
   await click('#create-tunnel-submit');
   await waitFor(`!document.querySelector('#task-dialog').open && document.querySelector('#main-content').innerText.includes('production.test')`);
@@ -258,6 +314,30 @@ try {
   await goto(`http://127.0.0.1:${connectorPort}`);
   await waitFor(`document.body.innerText.includes('${status.managerUrl}')`);
   await check('连接端显示真实管理中心地址', `document.body.innerText.includes('${status.managerUrl}')`);
+  const liveConnectorStatus = await getJSON(`http://127.0.0.1:${connectorPort}/api/status`);
+  results.push({
+    name: '真实连接端 API frp 连接未验证且 legacy 布尔不伪造连接',
+    pass: liveConnectorStatus.frpConnectionState === 'unverified' && liveConnectorStatus.frpConnected === false,
+    value: {
+      frpConnectionState: liveConnectorStatus.frpConnectionState ?? null,
+      frpConnected: liveConnectorStatus.frpConnected ?? null,
+      engineState: liveConnectorStatus.engineState ?? null,
+    },
+  });
+  const connectorStatusFields = await evaluate(`(() => {
+    const items = [...document.querySelectorAll('.status-item')];
+    const field = (label) => {
+      const item = items.find((candidate) => candidate.querySelector('dt')?.textContent.trim() === label);
+      return { found: !!item, value: item?.querySelector('dd')?.textContent.trim() || null };
+    };
+    return { frp: field('frp 连接'), engine: field('引擎状态') };
+  })()`);
+  results.push({
+    name: '真实连接端 frp 连接精确未验证且引擎状态独立展示',
+    pass: connectorStatusFields.frp.found && connectorStatusFields.frp.value === '未验证'
+      && connectorStatusFields.engine.found && connectorStatusFields.engine.value !== null,
+    value: { ...connectorStatusFields, apiEngineState: liveConnectorStatus.engineState ?? null },
+  });
   await check('连接端无通道编辑入口但允许本地解绑', `!document.querySelector('[data-action="new-tunnel"],[data-action="delete-tunnel"]') && document.querySelector('[data-action="unbind"]')`);
   await check('连接端不伪造公网已验证状态', `!document.body.innerText.includes('外部已验证')`);
   await click('#help-open');
@@ -278,14 +358,40 @@ try {
   fatalError = error;
   console.error('PRODUCTION_UI_FATAL', error.message);
 } finally {
-  for (const child of processes.reverse()) {
-    try { child.kill('SIGTERM'); } catch {}
+  for (const tracked of processes.reverse()) {
+    try { await stopProcess(tracked); } catch (error) { cleanupErrors.push(`${tracked.label} 回收: ${error.message}`); }
   }
-  await sleep(300);
+  if (managerStarted || connectorStarted) {
+    for (const port of reservedPorts) {
+      try { await waitForPortFree(port); portsReleased.reservedPorts[String(port)] = true; }
+      catch (error) { portsReleased.reservedPorts[String(port)] = false; cleanupErrors.push(error.message); }
+    }
+    portsReleased.manager = portsReleased.reservedPorts[String(managerPort)];
+    portsReleased.connector = portsReleased.reservedPorts[String(connectorPort)];
+  }
+  if (chromeStarted && chromePort) {
+    try { await waitForPortFree(chromePort); portsReleased.chrome = true; }
+    catch (error) { portsReleased.chrome = false; cleanupErrors.push(error.message); }
+  }
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (error) { cleanupErrors.push(`临时目录回收: ${error.message}`); }
   const failed = results.filter(item => !item.pass);
-  const report = { ok: !fatalError && failed.length === 0, fatalError: fatalError?.message || null, results, evidence, scope: 'real Go manager/connector with real enrollment and SQLite; no real frp in this UI test' };
-  fs.writeFileSync(path.resolve('data/production-ui-results.json'), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify(report, null, 2));
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
-  if (fatalError || failed.length) process.exitCode = 1;
+  const ok = !fatalError && failed.length === 0 && cleanupErrors.length === 0;
+  const report = {
+    ok,
+    status: fatalError?.message.startsWith('not_run:') ? 'not_run' : (ok ? 'pass' : 'fail'),
+    fatalError: fatalError?.message || null,
+    cleanupErrors,
+    go,
+    frpDir,
+    chromePort,
+    chromeDebugAddress: chromePort ? `http://${TEST_HOST}:${chromePort}` : null,
+    portsReleased,
+    results,
+    evidence,
+    scope: 'real Go manager/connector with real enrollment and SQLite; -skip-engine-start disables the manager frps supervisor; connector may start frpc, but forwarding and real public reachability are not verified',
+  };
+  const reportPath = path.join(cacheDir(root, 'browser-production'), 'results.json');
+  fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+  console.log(JSON.stringify({ ...report, reportPath }, null, 2));
+  if (!ok) process.exitCode = 1;
 }

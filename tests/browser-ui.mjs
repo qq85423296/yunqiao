@@ -1,19 +1,19 @@
-import { spawn } from 'node:child_process';
 import http from 'node:http';
-import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import {
+  cacheDir, cacheTempDir, closeServer, findAvailablePort, sleep,
+  spawnTracked, stopProcess, TEST_HOST, waitForPortFree,
+} from './browser-process-helper.mjs';
 
 // 仅测试静态资源与 HTTP 契约；此进程不是正式 Go 后端，也不提供真实 frp 证据。
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const managerRoot = path.join(projectRoot, 'web/manager');
 const connectorRoot = path.join(projectRoot, 'web/connector');
-const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yunqiao-browser-ui-'));
+const evidenceDir = cacheTempDir(projectRoot, 'browser-ui-evidence');
 const results = [];
 const requests = [];
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 const device = () => ({
   device_id: 'dev_test', name: '测试 NAS', platform: 'linux', arch: 'amd64', management_state: 'online',
@@ -272,34 +272,45 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-async function findProjectPort() {
-  for (let port = 37000; port <= 37999; port += 1) {
-    const available = await new Promise((resolve) => {
-      const probe = net.createServer();
-      probe.once('error', () => resolve(false));
-      probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
-    });
-    if (available) return port;
+let base;
+let chromePort;
+let chrome;
+let profile;
+let serverStarted = false;
+let fatalError = null;
+const cleanupErrors = [];
+const portsReleased = { fixture: null, chrome: null };
+
+try {
+  projectPort = await findAvailablePort();
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(projectPort, TEST_HOST, resolve); });
+  serverStarted = true;
+  base = `http://${TEST_HOST}:${projectPort}`;
+  // The fixture listener is already bound; exclude it explicitly as well as
+  // probing so DevTools never shares its port or falls back to an ephemeral one.
+  chromePort = await findAvailablePort({ exclude: [projectPort] });
+  profile = cacheTempDir(projectRoot, 'browser-ui-chrome-profile');
+  const executable = process.env.CHROME_PATH || path.join(projectRoot, 'prototype/chrome-no-sandbox.sh');
+  chrome = spawnTracked(executable, [
+    '--headless=new', `--remote-debugging-address=${TEST_HOST}`, `--remote-debugging-port=${chromePort}`,
+    `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--disable-gpu',
+    '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1440,900', 'about:blank',
+  ], { label: 'browser-ui-chrome', stdio: ['ignore', 'ignore', 'pipe'] });
+  let wsUrl;
+  const browserStderr = [];
+  chrome.child.stderr.on('data', (chunk) => {
+    const text = String(chunk);
+    const match = text.match(/DevTools listening on (ws:\/\/\S+)/);
+    if (match) wsUrl = match[1];
+    if (!text.includes('DevTools listening')) browserStderr.push(text.trim());
+  });
+  const started = Date.now();
+  while (!wsUrl && Date.now() - started < 30000) {
+    if (chrome.error) throw new Error(`not_run: Chromium 启动失败: ${chrome.error.message}`);
+    if (chrome.exit) throw new Error(`not_run: Chromium 提前退出 (${chrome.exit.code ?? chrome.exit.signal}): ${browserStderr.join('\n')}`);
+    await sleep(100);
   }
-  throw new Error('37000–37999 没有空闲端口');
-}
-projectPort = await findProjectPort();
-await new Promise((resolve, reject) => { server.once('error', reject); server.listen(projectPort, '127.0.0.1', resolve); });
-const base = `http://127.0.0.1:${projectPort}`;
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'yunqiao-chrome-profile-'));
-const executable = process.env.CHROME_PATH || path.join(projectRoot, 'prototype/chrome-no-sandbox.sh');
-const chrome = spawn(executable, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--disable-gpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1440,900', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-let wsUrl;
-const browserStderr = [];
-chrome.stderr.on('data', (chunk) => {
-  const text = String(chunk);
-  const match = text.match(/DevTools listening on (ws:\/\/\S+)/);
-  if (match) wsUrl = match[1];
-  if (!text.includes('DevTools listening')) browserStderr.push(text.trim());
-});
-const started = Date.now();
-while (!wsUrl && Date.now() - started < 30000) await sleep(100);
-if (!wsUrl) throw new Error(`Chromium 未提供 DevTools: ${browserStderr.join('\n')}`);
+  if (!wsUrl) throw new Error(`not_run: Chromium 未提供 DevTools ${TEST_HOST}:${chromePort}: ${browserStderr.join('\n')}`);
 
 class Cdp {
   constructor() { this.id = 0; this.pending = new Map(); this.exceptions = []; }
@@ -379,7 +390,6 @@ async function shot(name) {
   fs.writeFileSync(path.join(evidenceDir, name), Buffer.from(data, 'base64'));
 }
 
-try {
   await viewport(1440, 900);
   await goto('');
   await waitFor(`document.querySelector('#setup-password')`);
@@ -522,13 +532,36 @@ try {
   await setValue('#tunnel-name', 'TCP 冲突保留');
   await setValue('#local-port', '22');
   await setValue('#remote-port', '37300');
+  await setValue('#tunnel-note', '草稿备注保留');
   fixture.tunnelError = 'port_conflict';
   await click('#create-tunnel-submit');
   await waitFor(`document.querySelector('#tunnel-form-error')?.innerText.includes('port_conflict')`);
   const conflictPreserved = await evaluate(`document.querySelector('#tunnel-name').value === 'TCP 冲突保留' && document.querySelector('#remote-port').value === '37300'`);
   results.push({ name: 'TCP 409 后保留输入且不新增通道', pass: conflictPreserved === true && !fixture.tunnels.some((item) => item.name === 'TCP 冲突保留'), value: conflictPreserved });
+  const readTunnelDraft = `(() => ({
+    open: document.querySelector('#task-dialog').open,
+    name: document.querySelector('#tunnel-name')?.value,
+    type: document.querySelector('#tunnel-type')?.value,
+    localIP: document.querySelector('#local-ip')?.value,
+    localPort: document.querySelector('#local-port')?.value,
+    remotePort: document.querySelector('#remote-port')?.value,
+    note: document.querySelector('#tunnel-note')?.value,
+    error: document.querySelector('#tunnel-form-error')?.innerText || '',
+  }))()`;
+  const draftRequests = requests.filter((item) => item.body?.name === 'TCP 冲突保留').length;
+  const draftIntact = (draft) => draft?.open === true && draft.name === 'TCP 冲突保留' && draft.type === 'tcp'
+    && draft.localIP === '127.0.0.1' && draft.localPort === '22' && draft.remotePort === '37300'
+    && draft.note === '草稿备注保留' && draft.error.includes('port_conflict')
+    && requests.filter((item) => item.body?.name === 'TCP 冲突保留').length === draftRequests;
+  await pressKey('Escape', 'Escape', 27);
+  const draftAfterEscape = await evaluate(readTunnelDraft);
+  results.push({ name: '通道草稿 Escape 不误关闭且保留名称端口与备注', pass: draftIntact(draftAfterEscape), value: draftAfterEscape });
+  await click('#task-dialog');
+  const draftAfterBackdrop = await evaluate(readTunnelDraft);
+  results.push({ name: '通道草稿 backdrop 不误关闭且不重复提交', pass: draftIntact(draftAfterBackdrop), value: draftAfterBackdrop });
   fixture.tunnelError = false;
   await click('[data-action="cancel-tunnel"]');
+  await check('通道草稿显式取消仍关闭并清除表单', `!document.querySelector('#task-dialog').open && !document.querySelector('#task-dialog #tunnel-form')`);
 
   await click('[data-action="new-tunnel"]');
   await evaluate(`(() => { const select = document.querySelector('#tunnel-type'); select.value = 'tcp'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
@@ -723,6 +756,31 @@ try {
   await check('390 管理按钮同高纯文字且水平垂直居中', `(() => { const nodes=[...document.querySelectorAll('.manager-address .manager-actions .button')]; const heights=nodes.map(n=>n.getBoundingClientRect().height); return nodes.every(n=>!n.querySelector('svg') && getComputedStyle(n).textAlign==='center' && getComputedStyle(n).alignItems==='center' && getComputedStyle(n).justifyContent==='center') && Math.max(...heights)-Math.min(...heights)<1; })()`);
   await check('390 状态区保持紧凑三列', `getComputedStyle(document.querySelector('.status-grid')).gridTemplateColumns.split(' ').length === 3`);
   await shot('connector-bound-390.png');
+  const originalConnectorStatus = fixture.connectorStatus;
+  const connectorConnectionCases = [
+    { name: 'fixture 显式 unverified 覆盖 legacy true 且 engine running 仍显示未验证', state: 'unverified', legacy: true, engineState: 'running', expected: '未验证' },
+    { name: 'fixture 未知 frpConnectionState 覆盖 legacy true 显示未验证', state: 'future_unknown_state', legacy: true, expected: '未验证' },
+    { name: 'fixture 空 frpConnectionState 覆盖 legacy true 显示未验证', state: '', legacy: true, expected: '未验证' },
+    { name: 'fixture 显式 connected 覆盖 legacy false 显示已连接', state: 'connected', legacy: false, expected: '已连接' },
+    { name: 'fixture 显式 disconnected 覆盖 legacy true 显示未连接', state: 'disconnected', legacy: true, expected: '未连接' },
+    { name: 'fixture frpConnectionState 缺失时 legacy true 显示已连接', legacy: true, expected: '已连接' },
+    { name: 'fixture frpConnectionState 缺失时 legacy false 显示未连接', legacy: false, expected: '未连接' },
+  ];
+  for (const test of connectorConnectionCases) {
+    fixture.connectorStatus = { ...originalConnectorStatus, frpConnected: test.legacy };
+    if (Object.hasOwn(test, 'engineState')) fixture.connectorStatus.engineState = test.engineState;
+    if (Object.hasOwn(test, 'state')) fixture.connectorStatus.frpConnectionState = test.state;
+    else delete fixture.connectorStatus.frpConnectionState;
+    await goto('app/yunqiao-connector/');
+    await waitFor(`document.querySelector('.manager-panel') && [...document.querySelectorAll('.status-item dt')].some(dt => dt.textContent.trim() === 'frp 连接')`);
+    await check(test.name, `(() => {
+      const item = [...document.querySelectorAll('.status-item')].find(candidate => candidate.querySelector('dt')?.textContent.trim() === 'frp 连接');
+      return item?.querySelector('dd')?.textContent.trim() === ${JSON.stringify(test.expected)};
+    })()`);
+  }
+  fixture.connectorStatus = originalConnectorStatus;
+  await goto('app/yunqiao-connector/');
+  await waitFor(`document.querySelector('.manager-panel') && [...document.querySelectorAll('.status-item dt')].some(dt => dt.textContent.trim() === 'frp 连接')`);
   await evaluate(`window.confirm = () => true`);
   await click('[data-action="unbind"]');
   await waitFor(`document.querySelector('#pair-form')`);
@@ -737,22 +795,47 @@ try {
   results[results.length - 1].value = cdp.exceptions;
   results[results.length - 1].pass = cdp.exceptions.length === 0;
   await cdp.send('Browser.close');
+} catch (error) {
+  fatalError = error;
+  console.error('BROWSER_UI_FATAL', error.message);
 } finally {
-  server.close();
-  try { chrome.kill('SIGKILL'); } catch {}
-  try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+  if (chrome) {
+    try { await stopProcess(chrome); } catch (error) { cleanupErrors.push(`Chrome 回收: ${error.message}`); }
+  }
+  if (serverStarted) {
+    try { await closeServer(server); } catch (error) { cleanupErrors.push(`fixture 关闭: ${error.message}`); }
+  }
+  if (profile) {
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch (error) { cleanupErrors.push(`Chrome profile 回收: ${error.message}`); }
+  }
+  if (chrome && chromePort) {
+    try { await waitForPortFree(chromePort); portsReleased.chrome = true; }
+    catch (error) { portsReleased.chrome = false; cleanupErrors.push(error.message); }
+  }
+  if (serverStarted && projectPort) {
+    try { await waitForPortFree(projectPort); portsReleased.fixture = true; }
+    catch (error) { portsReleased.fixture = false; cleanupErrors.push(error.message); }
+  }
 }
 
 const failed = results.filter((item) => !item.pass);
 const report = {
-  ok: failed.length === 0,
+  ok: !fatalError && failed.length === 0 && cleanupErrors.length === 0,
+  status: fatalError?.message.startsWith('not_run:') ? 'not_run' : ((!fatalError && failed.length === 0 && cleanupErrors.length === 0) ? 'pass' : 'fail'),
+  fatalError: fatalError?.message || null,
+  cleanupErrors,
   backend: 'Node fixture HTTP server only; formal Go backend and real frp were not integration-tested',
   projectPort,
+  chromePort,
+  chromeDebugAddress: chromePort ? `http://${TEST_HOST}:${chromePort}` : null,
+  portsReleased,
   url: base,
   passed: results.length - failed.length,
   total: results.length,
   results,
   screenshots: evidenceDir,
 };
-console.log(JSON.stringify(report, null, 2));
-if (failed.length) process.exitCode = 1;
+const reportPath = path.join(cacheDir(projectRoot), 'browser-ui-results.json');
+fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+console.log(JSON.stringify({ ...report, reportPath }, null, 2));
+if (fatalError || failed.length || cleanupErrors.length) process.exitCode = 1;

@@ -1633,8 +1633,16 @@
   document.querySelector("#sidebar-scrim").addEventListener("click", () => closeMobileNav(true));
   mobileMedia.addEventListener("change", syncMobileNav);
   window.addEventListener("hashchange", () => { if (state.token && allowedRoutes.includes(location.hash.slice(1))) goRoute(location.hash.slice(1)); });
-  dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeTaskDialog(); });
-  dialog.addEventListener("click", (event) => { if (event.target === dialog) closeTaskDialog(); });
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    // 通道表单包含用户正在编辑的内容：意外关闭(Esc/backdrop)不丢弃草稿。
+    if (state.dialog?.type === "tunnelForm") return;
+    closeTaskDialog();
+  });
+  dialog.addEventListener("click", (event) => {
+    // 点击遮罩不关闭通道表单，避免误触丢失已填内容；仅显式按钮可关闭。
+    if (event.target === dialog && state.dialog?.type !== "tunnelForm") closeTaskDialog();
+  });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && state.navOpen) { event.preventDefault(); closeMobileNav(true); }
     if (event.key === "Tab" && state.navOpen && mobileMedia.matches) {
