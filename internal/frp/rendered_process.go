@@ -20,6 +20,7 @@ import (
 
 const (
 	renderedTokenEnv      = "YUNQIAO_PRIVATE_TOKEN"
+	renderedPluginEnv     = "YUNQIAO_PRIVATE_PLUGIN"
 	renderedAdminEnv      = "YUNQIAO_PRIVATE_ADMIN"
 	renderedCredentialEnv = "YUNQIAO_PRIVATE_CREDENTIAL"
 	renderedGrantEnv      = "YUNQIAO_PRIVATE_GRANT_SECRET"
@@ -396,7 +397,7 @@ func parseRenderedProcessSecrets(role PrivateProcessRole, data []byte) ([]string
 	if err != nil || opening != json.Delim('{') {
 		return nil, ErrRenderedProcessSecrets
 	}
-	values := make(map[string]string, 4)
+	values := make(map[string]string, 5)
 	defer clear(values)
 	for decoder.More() {
 		token, err := decoder.Token()
@@ -426,20 +427,22 @@ func parseRenderedProcessSecrets(role PrivateProcessRole, data []byte) ([]string
 	required := []string{renderedTokenEnv, renderedCredentialEnv, renderedGrantEnv}
 	allowedOrder := []string{renderedTokenEnv, renderedCredentialEnv, renderedGrantEnv, renderedAdminEnv}
 	if role == PrivateProcessServer {
-		required = []string{renderedTokenEnv}
-		allowedOrder = []string{renderedTokenEnv, renderedAdminEnv}
+		required = []string{renderedTokenEnv, renderedPluginEnv}
+		allowedOrder = []string{renderedTokenEnv, renderedPluginEnv, renderedAdminEnv}
 	}
 	for _, key := range required {
 		if values[key] == "" {
 			return nil, ErrRenderedProcessSecrets
 		}
 	}
-	seenValues := make(map[string]struct{}, len(values))
+	seenValues := make([]string, 0, len(values))
 	for _, value := range values {
-		if _, duplicate := seenValues[value]; duplicate {
-			return nil, ErrRenderedProcessSecrets
+		for _, seen := range seenValues {
+			if strings.EqualFold(value, seen) {
+				return nil, ErrRenderedProcessSecrets
+			}
 		}
-		seenValues[value] = struct{}{}
+		seenValues = append(seenValues, value)
 	}
 	env := make([]string, 0, len(values))
 	for _, key := range allowedOrder {
@@ -454,6 +457,8 @@ func renderedSecretKeyAllowed(role PrivateProcessRole, key string) bool {
 	switch key {
 	case renderedTokenEnv, renderedAdminEnv:
 		return true
+	case renderedPluginEnv:
+		return role == PrivateProcessServer
 	case renderedCredentialEnv, renderedGrantEnv:
 		return role == PrivateProcessProvider || role == PrivateProcessVisitor
 	default:

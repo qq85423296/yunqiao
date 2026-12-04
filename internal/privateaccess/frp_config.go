@@ -16,6 +16,7 @@ import (
 
 const PrivatePurpose = "private-access"
 const privateTokenEnv = "YUNQIAO_PRIVATE_TOKEN"
+const privatePluginEnv = "YUNQIAO_PRIVATE_PLUGIN"
 const privateAdminEnv = "YUNQIAO_PRIVATE_ADMIN"
 const privateCredentialEnv = "YUNQIAO_PRIVATE_CREDENTIAL"
 const privateGrantEnv = "YUNQIAO_PRIVATE_GRANT_SECRET"
@@ -146,6 +147,7 @@ type PrivateFRPSConfig struct {
 	BindAddr            string
 	BindPort            int
 	Token               PrivateSecret
+	PluginCredential    PrivateSecret
 	Admin               *PrivateAdmin
 	PluginPort          int
 	TLS                 PrivateFRPSTLSConfig
@@ -208,7 +210,7 @@ func privateRendered(b *strings.Builder, s map[string]string) (RenderedConfig, e
 // is not an STCP restriction: the mandatory private policy must deny all TCP,
 // UDP and other public NewProxy requests before frps creates listeners.
 func RenderPrivateFRPS(c PrivateFRPSConfig) (RenderedConfig, error) {
-	if c.Purpose != PrivatePurpose || !privateID(c.InstanceID) || !privatePort(c.BindPort) || !privatePort(c.PluginPort) || c.BindPort == c.PluginPort || !validPrivateSecret(c.Token) {
+	if c.Purpose != PrivatePurpose || !privateID(c.InstanceID) || !privatePort(c.BindPort) || !privatePort(c.PluginPort) || c.BindPort == c.PluginPort || !validPrivateSecret(c.Token) || !validPrivateSecret(c.PluginCredential) {
 		return RenderedConfig{}, errors.New("invalid private frps configuration")
 	}
 	bindAddr := c.BindAddr
@@ -224,12 +226,23 @@ func RenderPrivateFRPS(c PrivateFRPSConfig) (RenderedConfig, error) {
 	if err := validatePrivateFRPSTLS(c.TLS); err != nil {
 		return RenderedConfig{}, err
 	}
-	if c.Admin != nil && (c.Admin.Port == c.BindPort || c.Admin.Port == c.PluginPort || c.Admin.Password.Ref == c.Token.Ref || c.Admin.Password.Value == c.Token.Value) {
-		return RenderedConfig{}, errors.New("private admin must be independent")
+	credentials := []PrivateSecret{c.Token, c.PluginCredential}
+	if c.Admin != nil {
+		if c.Admin.Port == c.BindPort || c.Admin.Port == c.PluginPort {
+			return RenderedConfig{}, errors.New("private admin must be independent")
+		}
+		credentials = append(credentials, c.Admin.Password)
+	}
+	for i, credential := range credentials {
+		for j := 0; j < i; j++ {
+			if credential.Ref == credentials[j].Ref || strings.EqualFold(credential.Value, credentials[j].Value) {
+				return RenderedConfig{}, errors.New("private server credentials must be independent")
+			}
+		}
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "bindAddr = %s\nbindPort = %d\nauth.method = \"token\"\nauth.token = %s\n", strconv.Quote(bindAddr), c.BindPort, privateTemplate(privateTokenEnv))
-	secrets := map[string]string{privateTokenEnv: c.Token.Value}
+	secrets := map[string]string{privateTokenEnv: c.Token.Value, privatePluginEnv: c.PluginCredential.Value}
 	if err := privateAdmin(&b, c.Admin, secrets); err != nil {
 		return RenderedConfig{}, err
 	}
@@ -237,7 +250,7 @@ func RenderPrivateFRPS(c PrivateFRPSConfig) (RenderedConfig, error) {
 	if c.TLS.Enabled {
 		fmt.Fprintf(&b, "transport.tls.certFile = %s\ntransport.tls.keyFile = %s\n", strconv.Quote(c.TLS.CertFile), strconv.Quote(c.TLS.KeyFile))
 	}
-	fmt.Fprintf(&b, "\n[[httpPlugins]]\nname = \"private-access\"\naddr = \"127.0.0.1:%d\"\npath = %s\nops = [\"Login\", \"NewProxy\", \"CloseProxy\", \"Ping\", \"NewWorkConn\", \"NewUserConn\"]\n", c.PluginPort, strconv.Quote("/private-access/"+c.InstanceID))
+	fmt.Fprintf(&b, "\n[[httpPlugins]]\nname = \"private-access\"\naddr = \"127.0.0.1:%d\"\npath = %s\nops = [\"Login\", \"NewProxy\", \"CloseProxy\", \"Ping\", \"NewWorkConn\", \"NewUserConn\"]\n", c.PluginPort, strconv.Quote("/private-access/"+c.InstanceID+"/{{ .Envs."+privatePluginEnv+" }}"))
 	return privateRendered(&b, secrets)
 }
 
@@ -260,7 +273,7 @@ func RenderPrivateFRPC(c PrivateClientConfig) (RenderedConfig, error) {
 	}
 	for i, s := range secretsList {
 		for j := 0; j < i; j++ {
-			if s.Ref == secretsList[j].Ref || s.Value == secretsList[j].Value {
+			if s.Ref == secretsList[j].Ref || strings.EqualFold(s.Value, secretsList[j].Value) {
 				return RenderedConfig{}, errors.New("private credentials must be independent")
 			}
 		}

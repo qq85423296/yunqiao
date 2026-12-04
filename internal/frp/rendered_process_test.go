@@ -21,22 +21,25 @@ import (
 )
 
 const (
-	fakeToken      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	fakeCredential = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	fakeGrant      = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-	fakeAdmin      = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	fakeToken        = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	fakeCredential   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	fakeGrant        = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	fakeAdmin        = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	fakePlugin       = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	fakeParentPlugin = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 )
 
 type renderedFakeObservation struct {
-	Action         string
-	PID            int
-	ArgCount       int
-	ConfigFD       bool
-	EnvKeys        []string
-	EnvCount       int
-	SecretInArgs   bool
-	SecretInConfig bool
-	UnexpectedEnv  bool
+	Action                string
+	PID                   int
+	ArgCount              int
+	ConfigFD              bool
+	EnvKeys               []string
+	EnvCount              int
+	SecretInArgs          bool
+	SecretInConfig        bool
+	UnexpectedEnv         bool
+	ParentPluginInherited bool
 }
 
 func TestMain(m *testing.M) {
@@ -90,6 +93,13 @@ func runRenderedFakeProcess(base string) int {
 		observation.EnvKeys = append(observation.EnvKeys, key)
 		switch key {
 		case renderedTokenEnv, renderedAdminEnv:
+		case renderedPluginEnv:
+			if base != "frps" {
+				observation.UnexpectedEnv = true
+			}
+			if value == fakeParentPlugin {
+				observation.ParentPluginInherited = true
+			}
 		case renderedCredentialEnv, renderedGrantEnv:
 			if base == "frps" {
 				observation.UnexpectedEnv = true
@@ -359,9 +369,9 @@ func TestRenderedProcessStrictSecretJSON(t *testing.T) {
 	}{
 		{name: "provider valid", role: PrivateProcessProvider, data: valid, ok: true},
 		{name: "visitor valid uppercase", role: PrivateProcessVisitor, data: upper, ok: true},
-		{name: "server valid", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken}), ok: true},
+		{name: "server valid", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin}), ok: true},
 		{name: "provider valid admin", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant, renderedAdminEnv: fakeAdmin}), ok: true},
-		{name: "server valid admin", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedAdminEnv: fakeAdmin}), ok: true},
+		{name: "server valid admin", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin, renderedAdminEnv: fakeAdmin}), ok: true},
 		{name: "empty", role: PrivateProcessProvider, data: nil},
 		{name: "unknown key", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant, "YUNQIAO_FRP_DATA_TOKEN": "dddd"})},
 		{name: "public shape rejected", role: PrivateProcessProvider, data: []byte(`{"data_token":"aaaaaaaa","admin_password":"bbbbbbbb"}`)},
@@ -372,6 +382,22 @@ func TestRenderedProcessStrictSecretJSON(t *testing.T) {
 		{name: "short", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: "abcd", renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant})},
 		{name: "missing grant", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential})},
 		{name: "server credential forbidden", role: PrivateProcessServer, data: valid},
+		{name: "server missing plugin", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken})},
+		{name: "server empty object", role: PrivateProcessServer, data: []byte(`{}`)},
+		{name: "server malformed plugin", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: strings.Repeat("x", 64)})},
+		{name: "server short plugin", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: strings.Repeat("e", 63)})},
+		{name: "server non string plugin", role: PrivateProcessServer, data: []byte(`{"YUNQIAO_PRIVATE_TOKEN":"` + fakeToken + `","YUNQIAO_PRIVATE_PLUGIN":123}`)},
+		{name: "server duplicate plugin key", role: PrivateProcessServer, data: []byte(`{"YUNQIAO_PRIVATE_TOKEN":"` + fakeToken + `","YUNQIAO_PRIVATE_PLUGIN":"` + fakePlugin + `","YUNQIAO_PRIVATE_PLUGIN":"` + fakeAdmin + `"}`)},
+		{name: "server token plugin duplicate values", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakeToken})},
+		{name: "server admin plugin duplicate values", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin, renderedAdminEnv: fakePlugin})},
+		{name: "server unknown key", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin, "YUNQIAO_FRP_DATA_TOKEN": fakeAdmin})},
+		{name: "server oversized secrets", role: PrivateProcessServer, data: bytes.Repeat([]byte(" "), maxRenderedProcessSecret+1)},
+		{name: "provider plugin forbidden", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant, renderedPluginEnv: fakePlugin})},
+		{name: "visitor plugin forbidden", role: PrivateProcessVisitor, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant, renderedPluginEnv: fakePlugin})},
+		{name: "provider token credential case alias", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: strings.ToUpper(fakeToken), renderedGrantEnv: fakeGrant})},
+		{name: "visitor credential grant case alias", role: PrivateProcessVisitor, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: strings.ToUpper(fakeCredential)})},
+		{name: "server token plugin case alias", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: strings.ToUpper(fakeToken)})},
+		{name: "server admin plugin case alias", role: PrivateProcessServer, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin, renderedAdminEnv: strings.ToUpper(fakePlugin)})},
 		{name: "duplicate values", role: PrivateProcessProvider, data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeToken, renderedGrantEnv: fakeGrant})},
 		{name: "array", role: PrivateProcessProvider, data: []byte(`[]`)},
 	}
@@ -385,13 +411,64 @@ func TestRenderedProcessStrictSecretJSON(t *testing.T) {
 				if !errors.Is(err, ErrRenderedProcessSecrets) {
 					t.Fatal("invalid secrets were accepted or returned an unsafe detailed error")
 				}
-				for _, secret := range []string{fakeToken, fakeCredential, fakeGrant} {
+				for _, secret := range []string{fakeToken, fakeCredential, fakeGrant, fakeAdmin, fakePlugin, fakeParentPlugin} {
 					if strings.Contains(err.Error(), secret) {
 						t.Fatal("secret parser error exposed plaintext")
 					}
 				}
 			}
 			clear(env)
+		})
+	}
+}
+
+func TestRenderedProcessExactRoleSecretEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role PrivateProcessRole
+		data []byte
+		want []string
+	}{
+		{
+			name: "provider", role: PrivateProcessProvider,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant}),
+			want: []string{renderedTokenEnv + "=" + fakeToken, renderedCredentialEnv + "=" + fakeCredential, renderedGrantEnv + "=" + fakeGrant},
+		},
+		{
+			name: "visitor with admin", role: PrivateProcessVisitor,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant, renderedAdminEnv: fakeAdmin}),
+			want: []string{renderedTokenEnv + "=" + fakeToken, renderedCredentialEnv + "=" + fakeCredential, renderedGrantEnv + "=" + fakeGrant, renderedAdminEnv + "=" + fakeAdmin},
+		},
+		{
+			name: "server", role: PrivateProcessServer,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin}),
+			want: []string{renderedTokenEnv + "=" + fakeToken, renderedPluginEnv + "=" + fakePlugin},
+		},
+		{
+			name: "server with admin", role: PrivateProcessServer,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin, renderedAdminEnv: fakeAdmin}),
+			want: []string{renderedTokenEnv + "=" + fakeToken, renderedPluginEnv + "=" + fakePlugin, renderedAdminEnv + "=" + fakeAdmin},
+		},
+		{
+			name: "visitor distinct uppercase preserved", role: PrivateProcessVisitor,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: strings.ToUpper(fakeToken), renderedCredentialEnv: fakeCredential, renderedGrantEnv: fakeGrant}),
+			want: []string{renderedTokenEnv + "=" + strings.ToUpper(fakeToken), renderedCredentialEnv + "=" + fakeCredential, renderedGrantEnv + "=" + fakeGrant},
+		},
+		{
+			name: "server distinct uppercase plugin preserved", role: PrivateProcessServer,
+			data: renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: strings.ToUpper(fakePlugin)}),
+			want: []string{renderedTokenEnv + "=" + fakeToken, renderedPluginEnv + "=" + strings.ToUpper(fakePlugin)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := parseRenderedProcessSecrets(tc.role, tc.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer clear(env)
+			if !slices.Equal(env, tc.want) {
+				t.Fatal("role environment differs from the exact ordered allowlist")
+			}
 		})
 	}
 }
@@ -405,7 +482,7 @@ func TestRenderedProcessStartFailureSuppressesSecrets(t *testing.T) {
 	if err == nil {
 		t.Fatal("failed official verify was accepted")
 	}
-	for _, secret := range []string{fakeToken, fakeCredential, fakeGrant} {
+	for _, secret := range []string{fakeToken, fakeCredential, fakeGrant, fakeAdmin, fakePlugin, fakeParentPlugin} {
 		if strings.Contains(err.Error(), secret) {
 			t.Fatal("verify error exposed a secret")
 		}
@@ -506,24 +583,28 @@ func TestRenderedProcessStopEscalatesAndWaits(t *testing.T) {
 
 func TestRenderedProcessRoleLifecycle(t *testing.T) {
 	requireRenderedLinux(t)
+	t.Setenv(renderedPluginEnv, fakeParentPlugin)
 	for _, role := range []PrivateProcessRole{PrivateProcessProvider, PrivateProcessVisitor, PrivateProcessServer} {
 		t.Run(string(role), func(t *testing.T) {
 			runner, _ := newRenderedTestRunner(t, role, 300*time.Millisecond)
 			observe := filepath.Join(t.TempDir(), "observations.jsonl")
 			input := renderedTestInput("block", observe)
 			if role == PrivateProcessServer {
-				input.SecretJSON = renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken})
+				input.SecretJSON = renderedTestSecrets(t, map[string]string{renderedTokenEnv: fakeToken, renderedPluginEnv: fakePlugin})
 			}
 			if err := runner.Start(context.Background(), input); err != nil {
 				t.Fatal(err)
 			}
 			events := waitRenderedObservations(t, observe, 2)
 			expectedEnv := 3
+			expectedKeys := []string{renderedCredentialEnv, renderedGrantEnv, renderedTokenEnv}
 			if role == PrivateProcessServer {
-				expectedEnv = 1
+				expectedEnv = 2
+				expectedKeys = []string{renderedPluginEnv, renderedTokenEnv}
 			}
+			sort.Strings(expectedKeys)
 			for _, event := range events {
-				if event.EnvCount != expectedEnv || event.UnexpectedEnv || event.SecretInArgs || event.SecretInConfig || !event.ConfigFD {
+				if event.EnvCount != expectedEnv || event.UnexpectedEnv || event.ParentPluginInherited || event.SecretInArgs || event.SecretInConfig || !event.ConfigFD || !slices.Equal(event.EnvKeys, expectedKeys) {
 					t.Fatal("role lifecycle violated its executable/env boundary")
 				}
 			}
@@ -755,6 +836,7 @@ func officialRenderedFixture(t *testing.T, role PrivateProcessRole) RenderedProc
 	var config string
 	switch role {
 	case PrivateProcessServer:
+		secrets[renderedPluginEnv] = fakePlugin
 		config = `bindAddr = "127.0.0.1"
 bindPort = 37001
 auth.method = "token"
@@ -763,7 +845,7 @@ auth.token = "{{ .Envs.YUNQIAO_PRIVATE_TOKEN }}"
 [[httpPlugins]]
 name = "private-access"
 addr = "127.0.0.1:37005"
-path = "/private-access/private_i"
+path = "/private-access/private_i/{{ .Envs.YUNQIAO_PRIVATE_PLUGIN }}"
 ops = ["Login", "NewProxy", "CloseProxy", "Ping", "NewWorkConn", "NewUserConn"]
 `
 	case PrivateProcessProvider, PrivateProcessVisitor:
