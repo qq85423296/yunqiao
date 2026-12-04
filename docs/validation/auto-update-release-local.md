@@ -93,9 +93,9 @@ CI 中私钥写入独立临时 `0600` 文件并由 trap 清理，不 echo、不�
 
 ### 4.1 独立快照真实六包补验
 
-为不覆盖 live `dist/`，在 `.cache/review/release-final-snapshot/` 完成真实六包构建与签名验证。当前快照的 test-only 本地 commit 为 `5244020021e4b706e859cd0ec50e81440b80e20c`；版本 `v0.0.1`、序列 `1`、六资产 `rollback_safe=false` 均只用于测试，不是正式发版。
+为不覆盖 live `dist/`，在 `.cache/review/release-final-snapshot/` 完成真实六包构建与签名验证。当前快照的 test-only 本地 commit 为 `eee3cc9db8288fed2475ec7024e4c70312a3970b`；版本 `v0.0.1`、序列 `1`、六资产 `rollback_safe=false` 均只用于测试，不是正式发版。
 
-> **本次刷新：** 已按 task-24 revision 9 的稳定通知，替换快照的 `internal/updatesupervisor` 与 `cmd/yunqiao-supervisor`，23 个相关源文件逐一 SHA256 匹配 live 输入，再创建上述新 commit。六包、8 项 artifact、六行 SHA、临时测试签名、2 项 signed 检查、OpenSSL 独立验签和 amd64 链接身份均在该 commit 上重跑通过。它取代此前 `423b9d71…` 的历史快照结果，但仍不是生产发布证据。
+> **本次最终刷新：** 从 live HEAD `2655e2301105fe205b474ece2de3212b26a2f1b3` 替换快照的 `internal/updatesupervisor` 与 `cmd/yunqiao-supervisor`，包含 bootstrap 锚点修复；23 个相关源文件逐一 SHA256 匹配 live 输入，再创建上述新 commit。六包、8 项 artifact、六行 SHA、临时测试签名、2 项 signed 检查、OpenSSL 独立验签和 amd64 链接身份均在该 commit 上重跑通过。本文只把该 commit 作为当前快照证据，不沿用此前快照日志；它仍不是生产发布证据。
 
 - amd64 输入采用已复核的 `dist/frp_0.72.0_linux_amd64.tar.gz.api`，在快照输入区恢复官方文件名，SHA256 为锁定的 `daf719b32ca2778770bb92955e231a07414d754378b9af328aa2642862479804`。另一个 `.cache/frp/` amd64 文件摘要不匹配，未采用或修改。
 - arm64 输入采用 `.cache/frp/v0.72.0/frp_0.72.0_linux_arm64.tar.gz`，SHA256 为锁定的 `02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf`。
@@ -112,9 +112,17 @@ openssl pkeyutl -verify -pubin \
   -sigfile .cache/review/release-final-snapshot/dist/update-manifest.sig
 ```
 
-实际返回 `Signature Verified Successfully`。本次测试公钥 SHA256 fingerprint 为 `a007e656150c9193f136fcd8ba49a911c4917933eaf281d1d49986bf39455a0e`，只用于定位这份测试证据。
+实际返回 `Signature Verified Successfully`。本次测试公钥 SHA256 fingerprint 为 `1eb5c28470ef93eda9fb9d7499b4dc379f77f53b491bad3aa1a0df7e970d7de7`，只用于定位这份测试证据。
 
-九项测试资产均位于快照 `dist/`。复核日志位于快照 `.cache/`：`final-supervisor-source-sha256.txt`、`final-snapshot-commit.txt`、`final-build.log`、`final-sha256-check.log`、`final-sign.log`、`final-signed-check.log`、`final-structure.log`、`final-linked-versions.jsonl` 和 `test-only-openssl-verify.txt`。
+九项测试资产均位于快照 `dist/`。复核日志位于快照 `.cache/`：`final-supervisor-source-sha256.txt`、`final-snapshot-commit.txt`、`final-live-source-head.txt`、`final-build.log`、`final-sha256-check.log`、`final-sign.log`、`final-signed-check.log`、`final-structure.log`、`final-linked-versions.jsonl` 和 `test-only-openssl-verify.txt`。
+
+### 4.2 lead 独立复验
+
+以下由 lead 独立执行并反馈，不冒充为本代理执行：
+
+- 对 `eee3cc9db8288fed2475ec7024e4c70312a3970b` 核对 snapshot HEAD、23/23 Go 源、六资产 size/manifest SHA/SHA256SUMS、九个顶层文件、raw64 签名和 OpenSSL 验签，全部 PASS。
+- 从两个 amd64 Linux 包分别解出 manager/connector 并运行 `--version`，均为 `eee3cc9…`、`v0.0.1`、序列 1 和正确 DataSchema，全部 PASS。
+- live v3 全量结果：1723 个 test/subtest、22 个 package，8 个 test skip、3 个 package skip、0 fail。skip 保持明确记录，不计为通过。
 
 ## 5. 明确未执行
 
@@ -122,6 +130,6 @@ openssl pkeyutl -verify -pubin \
 - **真实生产签名：not_run。** 未读取真实私钥，未生成生产 key，未留下生产签名产物。
 - **GitHub/Gitee 实际发布与网络回读：not_run。** mock 结果不替代真实双端 Release 证据。
 - **真实 Linux systemd、fnOS 安装/启动/升级：not_run。** 隔离 setup 和 hook 测试不替代真机。
-- **全量 `go test ./...`：not_run。** 本轮只运行与发布直接相关且无监听的包，避免其他模块测试监听及其他代理并发修改造成混淆。
+- **本代理全量 `go test ./...`：not_run。** 本代理只运行与发布直接相关且无监听的包；lead 独立全量结果见 4.2，不能与本代理测试混算。
 
-live 仓库未 commit；仅隔离 snapshot 创建了上述 test-only 本地 commit。未上传、未发布、未启动或停止任何真实服务。
+本代理未在 live 仓库 commit；仅隔离 snapshot 创建了上述 test-only 本地 commit。未上传、未发布、未启动或停止任何真实服务。
