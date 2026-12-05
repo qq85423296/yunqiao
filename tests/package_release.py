@@ -104,6 +104,14 @@ def test_required_sources() -> None:
     for relative in required:
         path = ROOT / relative
         require(path.is_file() and not path.is_symlink(), f"missing or unsafe required source: {relative}")
+    for relative in (
+        "scripts/build_release.sh",
+        "scripts/install-manager.sh",
+        "scripts/setup-autoupdate.sh",
+        "scripts/sync-gitee-release.sh",
+    ):
+        mode = (ROOT / relative).stat().st_mode
+        require(bool(mode & stat.S_IXUSR), f"directly executed script lacks owner execute bit: {relative}")
 
 
 def test_script_syntax() -> None:
