@@ -115,6 +115,8 @@ func TestSuccessfulUpdatePersistsHighWaterAndPreservesDataAcrossRestart(t *testi
 	if state.Seen["v1.1.0"] != b.candidate.ManifestSHA256 || b.candidate.Source.Name != "github" {
 		t.Fatalf("seen/source contract not exercised: %+v", state)
 	}
+	assertInstalledReleaseIntegrity(t, cfg, a, *state.Previous)
+	assertInstalledReleaseIntegrity(t, cfg, b, state.Current)
 	got, err := os.ReadFile(sentinel)
 	if err != nil || !bytes.Equal(got, original) {
 		t.Fatalf("DataDir changed during update: %q, %v", got, err)

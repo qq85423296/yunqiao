@@ -226,6 +226,48 @@ func verifyCandidate(cfg Config, candidate autoupdate.Candidate, key []byte, now
 	return nil
 }
 
+type publishOperations struct {
+	chmod    func(string, os.FileMode) error
+	rename   func(string, string) error
+	fsyncDir func(string) error
+}
+
+func publishReleaseDirectory(destination, final string, ops publishOperations) (returnErr error) {
+	// Linux rename of a directory across parents updates its ".." entry and
+	// therefore requires write permission on the old directory itself. Keep the
+	// candidate 0555 for dropped-child preflight, then briefly restore only owner
+	// write for this rename. The final directory is made 0555 before it can be
+	// adopted by current or by a later cache lookup.
+	if err := ops.chmod(destination, 0o700); err != nil {
+		return fmt.Errorf("prepare release directory rename: %w", err)
+	}
+	published := false
+	defer func() {
+		if returnErr == nil || !published {
+			return
+		}
+		// current has not moved yet. Remove every incompletely committed final so
+		// neither restart nor cache reuse can mistake it for a verified release.
+		cleanupErr := removeTree(final)
+		syncErr := ops.fsyncDir(filepath.Dir(final))
+		returnErr = errors.Join(returnErr, cleanupErr, syncErr)
+	}()
+	if err := ops.rename(destination, final); err != nil {
+		return fmt.Errorf("publish release rename: %w", err)
+	}
+	published = true
+	if err := ops.chmod(final, 0o555); err != nil {
+		return fmt.Errorf("restore immutable release mode: %w", err)
+	}
+	if err := ops.fsyncDir(final); err != nil {
+		return fmt.Errorf("persist immutable release mode: %w", err)
+	}
+	if err := ops.fsyncDir(filepath.Dir(final)); err != nil {
+		return fmt.Errorf("persist release directory entry: %w", err)
+	}
+	return nil
+}
+
 func installCandidate(ctx context.Context, cfg Config, candidate autoupdate.Candidate, archivePath string, key []byte, now func() time.Time) (record Release, returnErr error) {
 	if err := verifyCandidate(cfg, candidate, key, now()); err != nil {
 		return Release{}, err
@@ -280,13 +322,8 @@ func installCandidate(ctx context.Context, cfg Config, candidate autoupdate.Cand
 	if err := fsyncTree(destination); err != nil {
 		return Release{}, err
 	}
-	if err := os.Rename(destination, final); err != nil {
-		stagingInfo, _ := os.Lstat(staging)
-		releasesInfo, _ := os.Lstat(filepath.Dir(final))
-		destinationInfo, _ := os.Lstat(destination)
-		return Release{}, fmt.Errorf("publish release rename: %w (staging=%v releases=%v destination=%v)", err, stagingInfo, releasesInfo, destinationInfo)
-	}
-	if err := fsyncDir(filepath.Join(cfg.Root, "releases")); err != nil {
+	operations := publishOperations{chmod: os.Chmod, rename: os.Rename, fsyncDir: fsyncDir}
+	if err := publishReleaseDirectory(destination, final, operations); err != nil {
 		return Release{}, err
 	}
 	return record, nil

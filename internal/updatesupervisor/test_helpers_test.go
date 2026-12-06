@@ -84,24 +84,17 @@ func newTestConfig(t *testing.T) Config {
 		base := newRootTestBase(t)
 		root, dataDir = filepath.Join(base, "root"), filepath.Join(base, "data")
 	} else {
-		workingDirectory, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		rootParent := filepath.Join(workingDirectory, "..", "..", ".cache", "tmp")
-		if err := os.MkdirAll(rootParent, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		root, err = os.MkdirTemp(rootParent, "r")
+		var err error
+		// Exercise the standard Linux directory-rename rule (updating ".."
+		// requires old-directory write permission) instead of relying on the NAS
+		// filesystem behavior. Both trusted releases and child data stay isolated.
+		root, err = os.MkdirTemp("/tmp", "yq-root-")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chmod(root, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// Unix sockaddr_un is short; keep only the child-writable run/data tree in
-		// a short independent directory. The trusted release root stays under the
-		// workspace so atomic rename is also exercised inside the file sandbox.
 		dataDir, err = os.MkdirTemp("/tmp", "yq-data-")
 		if err != nil {
 			t.Fatal(err)

@@ -53,7 +53,7 @@ DataDir/                      0700，child UID/GID 所有，与 Root 互不嵌�
 
 DataDir 内需要 root 权限的 run 生命周期操作全部通过 `os.OpenRoot(DataDir)` 持有的 anchor 执行：相对 `run/<id>` 调用 Mkdir、Lchown、Chmod、Lstat、RemoveAll，禁止父组件或最终 symlink 解析逃出 DataDir。bootstrap 也通过 `openDataAnchorWithoutRun` + `ensureAnchoredRunBase` 创建并验证 run base，不再对 `DataDir/run` 使用字符串 MkdirAll/Lstat/Chown/Chmod；已有 run symlink 在任何 Chown/Chmod 前拒绝。health socket identity 也通过同一 anchor 核对；字符串路径只用于 child env 和 Unix connect。即使 child 将 `run` rename 并替换为指向外部的 symlink，创建和清理也会失败，外部目录不会被 chown/chmod/remove。
 
-staging 的 candidate 临时父目录也是 0711，candidate root 在 `--version` 预检前恢复 0555，所以 root supervisor 降权后的 child 可以穿越并执行，但不能写入。release 内文件只读；缓存复用仍重新验签、检查 owner/mode、ELF、`yunqiao-version`、`--version`，并对照持久化 app/engine SHA256。非 root 同 UID 模式无法形成与 root→不同 UID 相同的操作系统隔离，生产应使用独立非特权 child 身份。
+staging 的 candidate 临时父目录也是 0711，candidate root 在 `--version` 预检前恢复 0555，所以 root supervisor 降权后的 child 可以穿越并执行，但不能写入。标准 Linux 跨父目录 rename 还需更新源目录 `..`，因此预检/fsync 后仅在 rename 前把源目录临时恢复为 0700；rename 成功后立即 final chmod 0555，再 fsync final 和 releases，最后才允许外层切换 current。rename 或任何 post-rename 步骤失败都会删除未提交 final、fsync releases 并保留原 error，旧 current/A 和 DataDir 不变。release 内文件只读；缓存复用仍重新验签、检查 owner/mode、ELF、`yunqiao-version`、`--version`，并对照持久化 app/engine SHA256。非 root 同 UID 模式无法形成与 root→不同 UID 相同的操作系统隔离，生产应使用独立非特权 child 身份。
 
 配置、Root、程序、DataDir 的现有路径组件均拒绝 symlink。`state.json`、journal、release metadata 使用严格 JSON、普通文件、owner 和精确 mode 检查。公钥只来自独立配置，绝不从远端获取。
 
@@ -95,6 +95,7 @@ staging 的 candidate 临时父目录也是 0711，candidate root 在 `--version
 - Download 临时失败后 A PID/状态不变，下一 tick 同 seq 同 digest 成功；完全重启后同 digest 也会重试；同 seq 不同 digest 和旧 seq 仍拒绝；context/本地 I/O 错误表测及首次 `--version` deadline、第二 tick 同包成功；
 - 确定性延迟 socket chmod 150ms 后健康成功，最终 socket 仍为 child-owned 0600；持续非法 socket 不会被 dial；
 - DataDir anchor 下将 `run` 替换为外部绝对 symlink，Mkdir/Lchown/Chmod/RemoveAll 被拒绝，外部 decoy owner/mode/content 不变；实际 Init 拒绝 run base symlink 且不发布 current，bootstrap anchor 打开后父组件替换及已有 leaf symlink 也均确定性拒绝；
+- 非 root 测试 Root 直接位于标准 Linux `/tmp`，覆盖 rename 更新 `..` 所需的 old-directory owner write；rename、post-rename chmod、final fsync、releases fsync 故障均不遗留 final，旧 current/A/DataDir 不变；成功发布 final 0555 且 manifest/signature/app/engine hash 不变；
 - fake app 实际启动同 PGID 的 fake frp `sleep` 后代，正常 SIGTERM 和主动崩溃均清理后代，外部 decoy 均存活；预先 ready 的 Done 中 cleanup error 不被幂等停止吞掉，clean Done 仍返回 nil 且不重复发信号；
 - 假健康身份回滚、新 launch 启动 A、preflight 失败 A PID 不变；
 - schema/rollback safety 可见告警且不下载、不停止 A；
@@ -125,7 +126,7 @@ GOOS=windows GOARCH=amd64 go build ./internal/updatesupervisor ./cmd/yunqiao-sup
 GOOS=darwin  GOARCH=arm64 go build ./internal/updatesupervisor ./cmd/yunqiao-supervisor
 ```
 
-结果：bootstrap run base、anchor 打开后父组件替换及已有 leaf symlink 定点回归 PASS，外部 decoy 均不变；最终完整 `go test -p=1 -count=1 ./internal/updatesupervisor ./cmd/yunqiao-supervisor` PASS（81.762s）；此前健康初始化、锁、preflight 重试、PGID、symlink anchor 关键回归 `-count=3` PASS（31.409s）。core 全部本地测试通过；vet 通过；Windows amd64、Darwin arm64 stub 构建通过；scoped diff check 通过。
+结果：2026-12-05 标准 Linux `/tmp` 非 root 发布在旧代码上 RED（0555 源目录 rename EACCES，原文见 `.cache/review/publish-rename-linux/red-test.log`），最小修复后同测试 GREEN；rename、post-rename chmod/final fsync/releases fsync fault 均清理 final 且保留旧 current/A/DataDir。最终完整 `go test -p=1 -count=1 ./internal/updatesupervisor ./cmd/yunqiao-supervisor` PASS（86.457s）；标准发布、post-rename fault 和真实 A→B 成功路径 `-count=3` PASS（11.181s）；vet PASS。其余 bootstrap anchor、健康、PGID 等既有测试均在完整回归中继续通过。
 
 ## 明确未运行 / 限制
 
